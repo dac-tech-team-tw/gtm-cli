@@ -235,6 +235,21 @@ Deno.test("Cliffy integration: parseListCommandArgs stays aligned with Cliffy fl
     /Invalid --output value/
   );
 
+  // `-aqo= --output=json` (Cliffy expands to `-a -q -o=`) must fail with Invalid --output value
+  await assert.rejects(
+    runThroughCliffy(["-aqo=", "--output=json"]),
+    /Invalid --output value/
+  );
+
+  // `-ao=json` (Cliffy expands to `-a -o=json`, so `-a` consumes `-o=json` and output stays default table)
+  const aoJson = await runThroughCliffy(["-ao=json"]);
+  assert.equal(aoJson.format, "table");
+
+  // `--name -aqo=` must consume `-aqo=` as the regex pattern without expanding it
+  const nameWithShortCluster = await runThroughCliffy(["--name", "-aqo=", "-o", "json"]);
+  assert.equal(nameWithShortCluster.format, "json");
+  assert.equal(nameWithShortCluster.filters.namePatterns[0].source, "-aqo=");
+
   // `---folder-name '--folder-id=20' -o json` must treat `--folder-id=20` as folder-name value, NOT folder-id
   const tripleDash = await runThroughCliffy(["---folder-name", "--folder-id=20", "-o", "json"]);
   assert.equal(tripleDash.format, "json");

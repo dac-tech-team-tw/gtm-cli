@@ -75,14 +75,38 @@ export function parseListCommandArgs(
     seen.set(flag, list);
   };
 
-  for (let i = 0; i < rawArgs.length; i++) {
-    const arg = rawArgs[i];
+  // Walk a mutable copy of rawArgs in a single pass. Combined short flags (e.g. `-aqo=`)
+  // are expanded lazily ONLY when encountered as an unconsumed option token (never when
+  // consumed as the value of a preceding flag such as `--name -aqo=`).
+  const tokens = [...rawArgs];
+
+  for (let i = 0; i < tokens.length; i++) {
+    const arg = tokens[i];
     if (arg === "--") {
       break;
     }
 
     if (!arg.startsWith("-") || arg === "-") {
       continue;
+    }
+
+    // Lazily expand combined short flags the exact way Cliffy does:
+    // `-aqo=` -> `["-a", "-q", "-o="]`, `-qvo=json` -> `["-q", "-v", "-o=json"]`.
+    if (!arg.startsWith("--") && arg.length > 2) {
+      const shortBody = arg.slice(1);
+      const shortEqIdx = shortBody.indexOf("=");
+      const shortFlags = shortEqIdx === -1 ? shortBody : shortBody.slice(0, shortEqIdx);
+      const shortSuffix = shortEqIdx === -1 ? "" : shortBody.slice(shortEqIdx);
+      if (!LONG_VALUE_FLAGS.has(shortFlags) && shortFlags.length > 1) {
+        const expanded: string[] = [];
+        for (let j = 0; j < shortFlags.length; j++) {
+          const isLast = j === shortFlags.length - 1;
+          expanded.push(`-${shortFlags[j]}${isLast ? shortSuffix : ""}`);
+        }
+        tokens.splice(i, 1, ...expanded);
+        i--;
+        continue;
+      }
     }
 
     // Cliffy strips all leading dashes when matching flag names (so `--o` and `---folder-name`
@@ -100,7 +124,7 @@ export function parseListCommandArgs(
       if (attachedVal !== undefined) {
         record(flagPart, attachedVal);
       } else {
-        record(flagPart, rawArgs[i + 1] ?? "");
+        record(flagPart, tokens[i + 1] ?? "");
         i++;
       }
       continue;
@@ -111,29 +135,8 @@ export function parseListCommandArgs(
       if (attachedVal !== undefined) {
         record(canonical, attachedVal);
       } else {
-        record(canonical, rawArgs[i + 1] ?? "");
+        record(canonical, tokens[i + 1] ?? "");
         i++;
-      }
-      continue;
-    }
-
-    // Combined short flags (e.g. `-qo=`, `-qvo json`, `-ojson`)
-    if (!arg.startsWith("--")) {
-      for (let j = 0; j < flagPart.length; j++) {
-        const ch = flagPart[j];
-        if (SHORT_VALUE_FLAGS.has(ch)) {
-          const canonical = ch === "o" ? "output" : ch;
-          const rest = flagPart.slice(j + 1);
-          if (attachedVal !== undefined) {
-            record(canonical, rest ? `${rest}=${attachedVal}` : attachedVal);
-          } else if (rest.length > 0) {
-            record(canonical, rest);
-          } else {
-            record(canonical, rawArgs[i + 1] ?? "");
-            i++;
-          }
-          break;
-        }
       }
     }
   }
