@@ -4,6 +4,7 @@
  */
 
 import type { Folder } from "../api/client.ts";
+import type { OutputFormat } from "./output.ts";
 
 export interface FilterableResource {
   name?: string | null;
@@ -26,36 +27,138 @@ export interface CompiledListFilters {
   hasFolderFilter: boolean;
 }
 
+export interface ParsedListCommandOptions {
+  output: string;
+  folderId?: string[];
+  folderName?: string[];
+  name?: string[];
+  type?: string[];
+}
+
+export interface ResolvedListCommandArgs {
+  format: OutputFormat;
+  filters: CompiledListFilters;
+}
+
+const VALID_OUTPUT_FORMATS = new Set<OutputFormat>(["json", "table", "compact"]);
+
+// Long options that consume a value on `tags/triggers/variables list`
+const LONG_VALUE_FLAGS = new Set([
+  "account-id",
+  "container-id",
+  "workspace-id",
+  "folder-id",
+  "folder-name",
+  "name",
+  "type",
+  "output",
+]);
+
+// Short options that consume a value on `tags/triggers/variables list`
+const SHORT_VALUE_FLAGS = new Set(["a", "c", "w", "o"]);
+
 /**
- * Extract repeated long flag values from raw CLI args so explicit empty values
- * (`--flag ""`, `--flag=`) are preserved instead of being silently dropped by Cliffy.
+ * Single-pass scanner over raw CLI args for `tags/triggers/variables list`.
+ *
+ * Properly skips values consumed by any option (so e.g. `--folder-name '--folder-id=20'`
+ * or `--name '--output=compact'` is never misinterpreted as another option), preserves
+ * explicit empty values (`--flag ""`, `--flag=`, `-qo=`), and catches duplicate `-o`/`--output`.
  */
-export function extractLongFlagValues(
+export function parseListCommandArgs(
   rawArgs: string[],
-  flagName: string,
-  parsedValues?: string[]
-): string[] | undefined {
-  const exact = `--${flagName}`;
-  const prefix = `${exact}=`;
-  const extracted: string[] = [];
-  let sawFlag = false;
+  parsed: ParsedListCommandOptions
+): ResolvedListCommandArgs {
+  const seen = new Map<string, string[]>();
+  const record = (flag: string, value: string) => {
+    const list = seen.get(flag) ?? [];
+    list.push(value);
+    seen.set(flag, list);
+  };
 
   for (let i = 0; i < rawArgs.length; i++) {
     const arg = rawArgs[i];
     if (arg === "--") {
       break;
     }
-    if (arg === exact) {
-      sawFlag = true;
-      extracted.push(rawArgs[i + 1] ?? "");
-      i++;
-    } else if (arg.startsWith(prefix)) {
-      sawFlag = true;
-      extracted.push(arg.slice(prefix.length));
+
+    if (arg.startsWith("--")) {
+      const body = arg.slice(2);
+      const eqIdx = body.indexOf("=");
+      if (eqIdx !== -1) {
+        const flagName = body.slice(0, eqIdx);
+        if (LONG_VALUE_FLAGS.has(flagName)) {
+          record(flagName, body.slice(eqIdx + 1));
+        }
+      } else if (LONG_VALUE_FLAGS.has(body)) {
+        record(body, rawArgs[i + 1] ?? "");
+        i++;
+      }
+      continue;
+    }
+
+    // Short flags and combined short flags (e.g. `-o`, `-qo=`, `-qvo json`, `-a 123`)
+    if (arg.startsWith("-") && arg.length > 1) {
+      const body = arg.slice(1);
+      const eqIdx = body.indexOf("=");
+      const flagsPart = eqIdx === -1 ? body : body.slice(0, eqIdx);
+      const attachedVal = eqIdx === -1 ? undefined : body.slice(eqIdx + 1);
+
+      for (let j = 0; j < flagsPart.length; j++) {
+        const ch = flagsPart[j];
+        if (SHORT_VALUE_FLAGS.has(ch)) {
+          const canonical = ch === "o" ? "output" : ch;
+          const rest = flagsPart.slice(j + 1);
+          if (attachedVal !== undefined) {
+            // e.g. `-o=json`, `-qo=`, `-o=`
+            record(canonical, rest ? `${rest}=${attachedVal}` : attachedVal);
+          } else if (rest.length > 0) {
+            // e.g. `-ojson`
+            record(canonical, rest);
+          } else {
+            // e.g. `-o json`, `-qo ''`
+            record(canonical, rawArgs[i + 1] ?? "");
+            i++;
+          }
+          break;
+        }
+      }
     }
   }
 
-  return sawFlag ? extracted : parsedValues;
+  const outputValues = seen.get("output");
+  let formatRaw: string;
+  if (outputValues && outputValues.length > 0) {
+    for (const val of outputValues) {
+      if (!VALID_OUTPUT_FORMATS.has(val as OutputFormat)) {
+        throw new Error(
+          `Invalid --output value: ${JSON.stringify(val)}. Valid values: json, table, compact`
+        );
+      }
+    }
+    if (outputValues.length > 1) {
+      throw new Error('Duplicate option "--output" specified multiple times.');
+    }
+    formatRaw = outputValues[0];
+  } else {
+    if (!VALID_OUTPUT_FORMATS.has(parsed.output as OutputFormat)) {
+      throw new Error(
+        `Invalid --output value: ${JSON.stringify(parsed.output)}. Valid values: json, table, compact`
+      );
+    }
+    formatRaw = parsed.output;
+  }
+
+  const filters = compileListFilters({
+    folderIds: seen.has("folder-id") ? seen.get("folder-id") : parsed.folderId,
+    folderNames: seen.has("folder-name") ? seen.get("folder-name") : parsed.folderName,
+    names: seen.has("name") ? seen.get("name") : parsed.name,
+    types: seen.has("type") ? seen.get("type") : parsed.type,
+  });
+
+  return {
+    format: formatRaw as OutputFormat,
+    filters,
+  };
 }
 
 function validateNonEmptyStrings(flagName: string, values?: string[]): string[] {
@@ -78,13 +181,23 @@ function validateNonEmptyStrings(flagName: string, values?: string[]): string[] 
 }
 
 function compileRegexPatterns(flagName: string, values?: string[]): RegExp[] {
-  const cleaned = validateNonEmptyStrings(flagName, values);
-  return cleaned.map((pattern) => {
+  if (values === undefined) {
+    return [];
+  }
+  if (values.length === 0) {
+    throw new Error(`Invalid --${flagName} value: "". Value cannot be empty.`);
+  }
+
+  return values.map((raw) => {
+    if (!raw.trim()) {
+      throw new Error(`Invalid --${flagName} value: ${JSON.stringify(raw)}. Value cannot be empty.`);
+    }
     try {
-      return new RegExp(pattern, "i");
+      // Preserve leading/trailing whitespace in the regex pattern itself (e.g. `^Foo `)
+      return new RegExp(raw, "i");
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err);
-      throw new Error(`Invalid --${flagName} regex pattern ${JSON.stringify(pattern)}: ${detail}`);
+      throw new Error(`Invalid --${flagName} regex pattern ${JSON.stringify(raw)}: ${detail}`);
     }
   });
 }
@@ -172,4 +285,21 @@ export function applyResourceFilters<T extends FilterableResource>(
 
     return true;
   });
+}
+
+/**
+ * End-to-end helper for filtered `tags/triggers/variables list`:
+ * resolves folder filters (short-circuiting resource fetch if no folders match) and applies filters.
+ */
+export async function fetchFilteredResources<T extends FilterableResource>(
+  filters: CompiledListFilters,
+  fetchFolders: () => Promise<Folder[]>,
+  fetchResources: () => Promise<T[]>
+): Promise<T[]> {
+  const allowedFolderIds = await resolveAllowedFolderIds(filters, fetchFolders);
+  if (allowedFolderIds !== null && allowedFolderIds.size === 0) {
+    return [];
+  }
+  const items = await fetchResources();
+  return applyResourceFilters(items, filters, allowedFolderIds);
 }

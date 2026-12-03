@@ -8,15 +8,9 @@ import { getEffectiveValue } from "../config/store.ts";
 import { handleError, output, OutputFormat, success, requireOptions } from "../utils/mod.ts";
 import { readJsonPayload } from "../utils/payload.ts";
 import {
-  applyResourceFilters,
-  compileListFilters,
-  extractLongFlagValues,
-  resolveAllowedFolderIds,
+  fetchFilteredResources,
+  parseListCommandArgs,
 } from "../utils/filter.ts";
-import {
-  extractOutputFormatArg,
-  parseFolderEntitiesOutputFormat,
-} from "../utils/folder-entities.ts";
 
 export const tagsCommand = new Command()
   .name("tags")
@@ -27,16 +21,26 @@ export const tagsCommand = new Command()
   // List tags
   .command("list")
   .description("List all tags in a workspace")
+  .example(
+    "Filter by folder union + name/type intersection",
+    'gtm tags list --folder-id 123 --folder-name "^Team_" --name "GA4-Click" --type gaawe'
+  )
   .option("-a, --account-id <id:string>", "GTM Account ID")
   .option("-c, --container-id <id:string>", "GTM Container ID")
   .option("-w, --workspace-id <id:string>", "GTM Workspace ID")
-  .option("--folder-id <id:string>", "Filter by parent folder ID (repeatable)", { collect: true })
-  .option("--folder-name <pattern:string>", "Filter by folder name (regex, case-insensitive; repeatable)", {
+  .option("--folder-id <id:string>", "Filter by parent folder ID (repeatable; union with --folder-name)", {
     collect: true,
   })
-  .option("--name <pattern:string>", "Filter by tag name (regex, case-insensitive; repeatable)", {
-    collect: true,
-  })
+  .option(
+    "--folder-name <pattern:string>",
+    "Filter by folder name (case-insensitive regex; escape special chars like \\[; repeatable)",
+    { collect: true }
+  )
+  .option(
+    "--name <pattern:string>",
+    "Filter by tag name (case-insensitive regex; escape special chars like \\[; repeatable)",
+    { collect: true }
+  )
   .option("--type <type:string>", "Filter by tag type (exact, case-insensitive; repeatable)", {
     collect: true,
   })
@@ -45,16 +49,7 @@ export const tagsCommand = new Command()
   })
   .action(async function (options) {
     try {
-      const rawArgs = this.getRawArgs();
-      const format = parseFolderEntitiesOutputFormat(
-        extractOutputFormatArg(rawArgs, options.output)
-      );
-      const filters = compileListFilters({
-        folderIds: extractLongFlagValues(rawArgs, "folder-id", options.folderId),
-        folderNames: extractLongFlagValues(rawArgs, "folder-name", options.folderName),
-        names: extractLongFlagValues(rawArgs, "name", options.name),
-        types: extractLongFlagValues(rawArgs, "type", options.type),
-      });
+      const { format, filters } = parseListCommandArgs(this.getRawArgs(), options);
 
       const accountId = await getEffectiveValue(options.accountId, "defaultAccountId");
       const containerId = await getEffectiveValue(options.containerId, "defaultContainerId");
@@ -64,29 +59,27 @@ export const tagsCommand = new Command()
       const tagmanager = await getTagManagerClient();
       const parent = `accounts/${accountId}/containers/${containerId}/workspaces/${workspaceId}`;
 
-      const allowedFolderIds = await resolveAllowedFolderIds(filters, () =>
-        paginateAll<Folder>(
-          (pageToken) =>
-            tagmanager.accounts.containers.workspaces.folders.list({
-              parent,
-              pageToken,
-            }),
-          "folder"
-        )
+      const tags = await fetchFilteredResources(
+        filters,
+        () =>
+          paginateAll<Folder>(
+            (pageToken) =>
+              tagmanager.accounts.containers.workspaces.folders.list({
+                parent,
+                pageToken,
+              }),
+            "folder"
+          ),
+        () =>
+          paginateAll<Tag>(
+            (pageToken) =>
+              tagmanager.accounts.containers.workspaces.tags.list({
+                parent,
+                pageToken,
+              }),
+            "tag"
+          )
       );
-
-      let tags: Tag[] = [];
-      if (allowedFolderIds === null || allowedFolderIds.size > 0) {
-        const allTags = await paginateAll<Tag>(
-          (pageToken) =>
-            tagmanager.accounts.containers.workspaces.tags.list({
-              parent,
-              pageToken,
-            }),
-          "tag"
-        );
-        tags = applyResourceFilters(allTags, filters, allowedFolderIds);
-      }
 
       output(tags, format, {
         columns: ["tagId", "name", "type", "paused", "fingerprint"],
