@@ -124,20 +124,65 @@ Deno.test("fetchFolderEntities falls back to filtered workspace lists when entit
   assert.deepEqual(result.variable.map((v) => v.variableId), ["20"]);
 });
 
-Deno.test("fetchFolderEntities does NOT fall back on 403 quota/rate-limit errors", async () => {
-  const api: FolderEntitiesApi = {
-    entities: () =>
-      Promise.reject(makeHttpError(403, "Quota exceeded for quota metric.", "rateLimitExceeded")),
-    getFolder: () => Promise.reject(new Error("should not call getFolder on quota error")),
-    listTags: () => Promise.reject(new Error("should not call listTags on quota error")),
-    listTriggers: () => Promise.reject(new Error("should not call listTriggers on quota error")),
-    listVariables: () => Promise.reject(new Error("should not call listVariables on quota error")),
-  };
+Deno.test("fetchFolderEntities does NOT fall back on 403 quota/rate-limit errors (legacy or RPC ErrorInfo)", async () => {
+  const cases = [
+    makeHttpError(403, "Quota exceeded for quota metric.", "rateLimitExceeded"),
+    Object.assign(new Error("Rate limit exceeded via ErrorInfo."), {
+      status: 403,
+      response: {
+        status: 403,
+        data: {
+          error: {
+            code: 403,
+            status: "PERMISSION_DENIED",
+            details: [
+              {
+                "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                reason: "RATE_LIMIT_EXCEEDED",
+              },
+            ],
+          },
+        },
+      },
+    }),
+  ];
 
-  await assert.rejects(
-    fetchFolderEntities(api, "accounts/1/containers/2/workspaces/3/folders/42", "42"),
-    { message: "Quota exceeded for quota metric." }
-  );
+  for (const quotaErr of cases) {
+    let getFolderCalls = 0;
+    let listTagsCalls = 0;
+    let listTriggersCalls = 0;
+    let listVariablesCalls = 0;
+
+    const api: FolderEntitiesApi = {
+      entities: () => Promise.reject(quotaErr),
+      getFolder: () => {
+        getFolderCalls++;
+        return Promise.resolve({ data: { folderId: "42" } });
+      },
+      listTags: () => {
+        listTagsCalls++;
+        return Promise.resolve({ data: { tag: [] } });
+      },
+      listTriggers: () => {
+        listTriggersCalls++;
+        return Promise.resolve({ data: { trigger: [] } });
+      },
+      listVariables: () => {
+        listVariablesCalls++;
+        return Promise.resolve({ data: { variable: [] } });
+      },
+    };
+
+    await assert.rejects(
+      fetchFolderEntities(api, "accounts/1/containers/2/workspaces/3/folders/42", "42"),
+      { message: quotaErr.message }
+    );
+
+    assert.equal(getFolderCalls, 0);
+    assert.equal(listTagsCalls, 0);
+    assert.equal(listTriggersCalls, 0);
+    assert.equal(listVariablesCalls, 0);
+  }
 });
 
 Deno.test("fetchFolderEntities rethrows original error when folder itself is not found", async () => {

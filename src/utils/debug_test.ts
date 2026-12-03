@@ -181,7 +181,63 @@ Deno.test("formatApiError includes HTTP status, redacted URL, and response body 
   clearRedactedSecrets();
 });
 
-Deno.test("isQuotaOrRateLimitError identifies 403 quota/rate-limit errors and 429 responses", () => {
+Deno.test("createDebugFetch and formatApiError redact statusText and secrets defined later in response details", async () => {
+  clearRedactedSecrets();
+  const requestToken = "ya29.status-text-secret-111";
+  const detailSecret = "late-detail-client-secret-222";
+
+  const logs: string[] = [];
+  const errorBody = {
+    error: {
+      code: 403,
+      message: `Echoed earlier: ${detailSecret}`,
+      details: [{ client_secret: detailSecret }],
+    },
+  };
+  const errorPayload = JSON.stringify(errorBody);
+
+  const wrapped = createDebugFetch(
+    () =>
+      Promise.resolve(
+        new Response(errorPayload, {
+          status: 403,
+          statusText: `Forbidden ${requestToken} ${detailSecret}`,
+        })
+      ),
+    { isEnabled: () => true, log: (line) => logs.push(line) }
+  );
+
+  await wrapped("https://tagmanager.googleapis.com/tagmanager/v2/accounts/1/folders/2:entities", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${requestToken}` },
+  });
+
+  const err = Object.assign(new Error(`Echoed earlier: ${detailSecret}`), {
+    status: 403,
+    config: {
+      method: "post",
+      url: "https://tagmanager.googleapis.com/tagmanager/v2/accounts/1/folders/2:entities",
+    },
+    response: {
+      status: 403,
+      statusText: `Forbidden ${requestToken} ${detailSecret}`,
+      data: errorBody,
+    },
+  });
+
+  // Check verbose ON
+  const verboseOutput = [...logs, formatApiError(err, { verbose: true })].join("\n");
+  assert.ok(!verboseOutput.includes(requestToken));
+  assert.ok(!verboseOutput.includes(detailSecret));
+
+  // Reset secrets and verify non-verbose mode ALSO pre-collects from response.data before returning baseMessage
+  clearRedactedSecrets();
+  const nonVerboseOutput = formatApiError(err, { verbose: false });
+  assert.ok(!nonVerboseOutput.includes(detailSecret));
+  clearRedactedSecrets();
+});
+
+Deno.test("isQuotaOrRateLimitError identifies 403 quota/rate-limit errors, Google RPC ErrorInfo, and 429 responses", () => {
   const rateLimit403 = Object.assign(new Error("Quota exceeded"), {
     status: 403,
     errors: [{ reason: "rateLimitExceeded", message: "Quota exceeded" }],
@@ -192,6 +248,36 @@ Deno.test("isQuotaOrRateLimitError identifies 403 quota/rate-limit errors and 42
       data: { error: { code: 403, status: "RESOURCE_EXHAUSTED" } },
     },
   });
+  const rpcErrorInfo403 = Object.assign(new Error("Quota exceeded"), {
+    status: 403,
+    response: {
+      status: 403,
+      data: {
+        error: {
+          code: 403,
+          status: "PERMISSION_DENIED",
+          details: [
+            {
+              "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+              reason: "RATE_LIMIT_EXCEEDED",
+            },
+          ],
+        },
+      },
+    },
+  });
+  const rpcQuotaFailure403 = Object.assign(new Error("Quota failure"), {
+    status: 403,
+    response: {
+      status: 403,
+      data: {
+        error: {
+          code: 403,
+          details: [{ "@type": "type.googleapis.com/google.rpc.QuotaFailure" }],
+        },
+      },
+    },
+  });
   const permission403 = Object.assign(new Error("Not found or permission denied."), {
     status: 403,
     errors: [{ reason: "forbidden", message: "Not found or permission denied." }],
@@ -199,6 +285,8 @@ Deno.test("isQuotaOrRateLimitError identifies 403 quota/rate-limit errors and 42
 
   assert.equal(isQuotaOrRateLimitError(rateLimit403), true);
   assert.equal(isQuotaOrRateLimitError(resourceExhausted403), true);
+  assert.equal(isQuotaOrRateLimitError(rpcErrorInfo403), true);
+  assert.equal(isQuotaOrRateLimitError(rpcQuotaFailure403), true);
   assert.equal(isQuotaOrRateLimitError({ status: 429 }), true);
   assert.equal(isQuotaOrRateLimitError(permission403), false);
 });

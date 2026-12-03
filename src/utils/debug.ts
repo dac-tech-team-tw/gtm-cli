@@ -195,14 +195,34 @@ export function redactFreeText(text: string): string {
 }
 
 /**
- * Recursively redact sensitive fields in parsed JSON values
+ * Pre-scan a JSON value to register all sensitive field values before formatting any output.
+ * This ensures secrets defined later in an object are also scrubbed from earlier fields
+ * such as `error.message`.
  */
-export function redactJsonValue(value: unknown): unknown {
+export function collectSecretsFromJson(value: unknown): void {
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      collectSecretsFromJson(item);
+    }
+    return;
+  }
+  if (value && typeof value === "object") {
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (SENSITIVE_JSON_KEYS.has(k.toLowerCase()) && typeof v === "string") {
+        recordSensitiveHeaderSecret(k, v);
+      } else {
+        collectSecretsFromJson(v);
+      }
+    }
+  }
+}
+
+function redactJsonValueInternal(value: unknown): unknown {
   if (typeof value === "string") {
     return redactFreeText(value);
   }
   if (Array.isArray(value)) {
-    return value.map((item) => redactJsonValue(item));
+    return value.map((item) => redactJsonValueInternal(item));
   }
   if (value && typeof value === "object") {
     const out: Record<string, unknown> = {};
@@ -215,12 +235,20 @@ export function redactJsonValue(value: unknown): unknown {
           out[k] = "<redacted>";
         }
       } else {
-        out[k] = redactJsonValue(v);
+        out[k] = redactJsonValueInternal(v);
       }
     }
     return out;
   }
   return value;
+}
+
+/**
+ * Recursively redact sensitive fields in parsed JSON values (two-pass: collects secrets first)
+ */
+export function redactJsonValue(value: unknown): unknown {
+  collectSecretsFromJson(value);
+  return redactJsonValueInternal(value);
 }
 
 /**
@@ -285,17 +313,28 @@ export function createDebugFetch(
     try {
       const response = await baseFetch(input, init);
       const elapsedMs = Date.now() - startedAt;
-      log(`[debug] <-- ${response.status} ${response.statusText} (${elapsedMs}ms)`);
 
+      let bodyText = "";
       if (!response.ok) {
         try {
-          const bodyText = await response.clone().text();
+          bodyText = await response.clone().text();
           if (bodyText) {
-            log(`[debug]     body: ${redactBodyText(bodyText)}`);
+            try {
+              collectSecretsFromJson(JSON.parse(bodyText));
+            } catch {
+              // Non-JSON body; handled by redactBodyText below
+            }
           }
         } catch {
           // Ignore body read errors in debug logger
         }
+      }
+
+      const safeStatusText = redactFreeText(response.statusText);
+      log(`[debug] <-- ${response.status}${safeStatusText ? ` ${safeStatusText}` : ""} (${elapsedMs}ms)`);
+
+      if (bodyText) {
+        log(`[debug]     body: ${redactBodyText(bodyText)}`);
       }
 
       return response;

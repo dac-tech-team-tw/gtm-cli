@@ -4,6 +4,7 @@
 
 import { colors } from "@cliffy/ansi/colors";
 import {
+  collectSecretsFromJson,
   isVerbose,
   redactBodyText,
   redactFreeText,
@@ -12,6 +13,7 @@ import {
 } from "./debug.ts";
 
 interface GoogleApiErrorDetail {
+  "@type"?: string;
   message?: string;
   reason?: string;
 }
@@ -78,7 +80,11 @@ export function isQuotaOrRateLimitError(error: unknown): boolean {
 
   const err = error as GaxiosLikeError;
   const responseError = (err.response?.data as {
-    error?: { status?: string; errors?: GoogleApiErrorDetail[] };
+    error?: {
+      status?: string;
+      errors?: GoogleApiErrorDetail[];
+      details?: GoogleApiErrorDetail[];
+    };
   } | undefined)?.error;
 
   if (responseError?.status?.toUpperCase() === "RESOURCE_EXHAUSTED") {
@@ -88,13 +94,22 @@ export function isQuotaOrRateLimitError(error: unknown): boolean {
   const allDetails: GoogleApiErrorDetail[] = [
     ...(Array.isArray(err.errors) ? err.errors : []),
     ...(Array.isArray(responseError?.errors) ? responseError.errors : []),
+    ...(Array.isArray(responseError?.details) ? responseError.details : []),
   ];
 
-  return allDetails.some(
-    (detail) =>
-      typeof detail.reason === "string" &&
-      QUOTA_ERROR_REASONS.has(detail.reason.toLowerCase())
-  );
+  return allDetails.some((detail) => {
+    if (
+      typeof detail["@type"] === "string" &&
+      detail["@type"].toLowerCase().includes("quotafailure")
+    ) {
+      return true;
+    }
+    if (typeof detail.reason === "string") {
+      const normalized = detail.reason.replace(/[_-]/g, "").toLowerCase();
+      return QUOTA_ERROR_REASONS.has(normalized);
+    }
+    return false;
+  });
 }
 
 /**
@@ -127,6 +142,22 @@ export function formatApiError(error: unknown, options?: { verbose?: boolean }):
     baseMessage = String(error);
   }
 
+  // Pre-collect any credentials nested in response data before formatting messages
+  if (error && typeof error === "object") {
+    const responseData = (error as GaxiosLikeError).response?.data;
+    if (responseData !== undefined) {
+      if (typeof responseData === "string") {
+        try {
+          collectSecretsFromJson(JSON.parse(responseData));
+        } catch {
+          // Non-JSON string; redactBodyText handles fallback
+        }
+      } else {
+        collectSecretsFromJson(responseData);
+      }
+    }
+  }
+
   baseMessage = redactFreeText(baseMessage);
 
   if (!verbose || !error || typeof error !== "object") {
@@ -137,7 +168,9 @@ export function formatApiError(error: unknown, options?: { verbose?: boolean }):
   const details: string[] = [];
 
   const status = getHttpStatus(error);
-  const statusText = gaxiosErr.response?.statusText;
+  const statusText = gaxiosErr.response?.statusText
+    ? redactFreeText(gaxiosErr.response.statusText)
+    : undefined;
   const method = gaxiosErr.config?.method?.toUpperCase();
   const url = gaxiosErr.config?.url ? redactUrl(String(gaxiosErr.config.url)) : undefined;
 
