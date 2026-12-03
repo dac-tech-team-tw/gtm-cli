@@ -73,7 +73,7 @@ export function output(
 
     case "table":
     default:
-      if (Array.isArray(data) && data.length > 0) {
+      if (Array.isArray(data)) {
         outputTable(data, options?.columns, options?.headers);
       } else if (typeof data === "object" && data !== null) {
         // Single object - output as key-value pairs

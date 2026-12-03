@@ -3,10 +3,20 @@
  */
 
 import { Command } from "@cliffy/command";
-import { getTagManagerClient, paginateAll, Tag } from "../api/mod.ts";
+import { Folder, getTagManagerClient, paginateAll, Tag } from "../api/mod.ts";
 import { getEffectiveValue } from "../config/store.ts";
 import { handleError, output, OutputFormat, success, requireOptions } from "../utils/mod.ts";
 import { readJsonPayload } from "../utils/payload.ts";
+import {
+  applyResourceFilters,
+  compileListFilters,
+  extractLongFlagValues,
+  resolveAllowedFolderIds,
+} from "../utils/filter.ts";
+import {
+  extractOutputFormatArg,
+  parseFolderEntitiesOutputFormat,
+} from "../utils/folder-entities.ts";
 
 export const tagsCommand = new Command()
   .name("tags")
@@ -20,28 +30,65 @@ export const tagsCommand = new Command()
   .option("-a, --account-id <id:string>", "GTM Account ID")
   .option("-c, --container-id <id:string>", "GTM Container ID")
   .option("-w, --workspace-id <id:string>", "GTM Workspace ID")
+  .option("--folder-id <id:string>", "Filter by parent folder ID (repeatable)", { collect: true })
+  .option("--folder-name <pattern:string>", "Filter by folder name (regex, case-insensitive; repeatable)", {
+    collect: true,
+  })
+  .option("--name <pattern:string>", "Filter by tag name (regex, case-insensitive; repeatable)", {
+    collect: true,
+  })
+  .option("--type <type:string>", "Filter by tag type (exact, case-insensitive; repeatable)", {
+    collect: true,
+  })
   .option("-o, --output <format:string>", "Output format (json, table, compact)", {
     default: "table",
   })
-  .action(async (options) => {
+  .action(async function (options) {
     try {
+      const rawArgs = this.getRawArgs();
+      const format = parseFolderEntitiesOutputFormat(
+        extractOutputFormatArg(rawArgs, options.output)
+      );
+      const filters = compileListFilters({
+        folderIds: extractLongFlagValues(rawArgs, "folder-id", options.folderId),
+        folderNames: extractLongFlagValues(rawArgs, "folder-name", options.folderName),
+        names: extractLongFlagValues(rawArgs, "name", options.name),
+        types: extractLongFlagValues(rawArgs, "type", options.type),
+      });
+
       const accountId = await getEffectiveValue(options.accountId, "defaultAccountId");
       const containerId = await getEffectiveValue(options.containerId, "defaultContainerId");
       const workspaceId = await getEffectiveValue(options.workspaceId, "defaultWorkspaceId");
       requireOptions({ accountId, containerId, workspaceId }, ["accountId", "containerId", "workspaceId"]);
 
       const tagmanager = await getTagManagerClient();
+      const parent = `accounts/${accountId}/containers/${containerId}/workspaces/${workspaceId}`;
 
-      const tags = await paginateAll<Tag>(
-        (pageToken) =>
-          tagmanager.accounts.containers.workspaces.tags.list({
-            parent: `accounts/${accountId}/containers/${containerId}/workspaces/${workspaceId}`,
-            pageToken,
-          }),
-        "tag"
+      const allowedFolderIds = await resolveAllowedFolderIds(filters, () =>
+        paginateAll<Folder>(
+          (pageToken) =>
+            tagmanager.accounts.containers.workspaces.folders.list({
+              parent,
+              pageToken,
+            }),
+          "folder"
+        )
       );
 
-      output(tags, options.output as OutputFormat, {
+      let tags: Tag[] = [];
+      if (allowedFolderIds === null || allowedFolderIds.size > 0) {
+        const allTags = await paginateAll<Tag>(
+          (pageToken) =>
+            tagmanager.accounts.containers.workspaces.tags.list({
+              parent,
+              pageToken,
+            }),
+          "tag"
+        );
+        tags = applyResourceFilters(allTags, filters, allowedFolderIds);
+      }
+
+      output(tags, format, {
         columns: ["tagId", "name", "type", "paused", "fingerprint"],
         headers: ["Tag ID", "Name", "Type", "Paused", "Fingerprint"],
       });
