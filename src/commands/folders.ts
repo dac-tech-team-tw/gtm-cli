@@ -8,6 +8,7 @@ import { getEffectiveValue } from "../config/store.ts";
 import { handleError, output, OutputFormat, success, requireOptions } from "../utils/mod.ts";
 import {
   extractKindArgs,
+  extractOutputFormatArg,
   fetchFolderEntities,
   flattenFolderEntities,
   formatFolderEntitiesCompact,
@@ -241,8 +242,11 @@ export const foldersCommand = new Command()
   })
   .action(async function (options) {
     try {
-      const format = parseFolderEntitiesOutputFormat(options.output);
-      const kinds = parseFolderEntityKinds(extractKindArgs(this.getRawArgs(), options.kind));
+      const rawArgs = this.getRawArgs();
+      const format = parseFolderEntitiesOutputFormat(
+        extractOutputFormatArg(rawArgs, options.output)
+      );
+      const kinds = parseFolderEntityKinds(extractKindArgs(rawArgs, options.kind));
       const accountId = await getEffectiveValue(options.accountId, "defaultAccountId");
       const containerId = await getEffectiveValue(options.containerId, "defaultContainerId");
       const workspaceId = await getEffectiveValue(options.workspaceId, "defaultWorkspaceId");

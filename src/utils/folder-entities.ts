@@ -82,6 +82,34 @@ export function extractKindArgs(
 }
 
 /**
+ * Extract `-o`/`--output` value from raw CLI args so explicit empty values
+ * (`--output=`, `-o=`, `-o ""`) are preserved instead of falling back to Cliffy's default.
+ */
+export function extractOutputFormatArg(
+  rawArgs: string[],
+  parsedOutput: string
+): string {
+  let extracted: string | undefined;
+
+  for (let i = 0; i < rawArgs.length; i++) {
+    const arg = rawArgs[i];
+    if (arg === "--") {
+      break;
+    }
+    if (arg === "-o" || arg === "--output") {
+      extracted = rawArgs[i + 1] ?? "";
+      i++;
+    } else if (arg.startsWith("--output=")) {
+      extracted = arg.slice("--output=".length);
+    } else if (arg.startsWith("-o=")) {
+      extracted = arg.slice("-o=".length);
+    }
+  }
+
+  return extracted !== undefined ? extracted : parsedOutput;
+}
+
+/**
  * Validate output format for `folders entities` before making API calls.
  */
 export function parseFolderEntitiesOutputFormat(

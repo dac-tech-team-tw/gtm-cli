@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {
   extractKindArgs,
+  extractOutputFormatArg,
   fetchFolderEntities,
   flattenFolderEntities,
   formatFolderEntitiesCompact,
@@ -343,11 +344,26 @@ Deno.test("extractKindArgs preserves explicit empty --kind values and rejects th
   );
 });
 
-Deno.test("parseFolderEntitiesOutputFormat validates allowed formats", () => {
+Deno.test("parseFolderEntitiesOutputFormat and extractOutputFormatArg validate formats and reject explicit empty values", () => {
   assert.equal(parseFolderEntitiesOutputFormat("table"), "table");
   assert.equal(parseFolderEntitiesOutputFormat("json"), "json");
   assert.equal(parseFolderEntitiesOutputFormat("compact"), "compact");
   assert.throws(() => parseFolderEntitiesOutputFormat("jsno"), /Invalid --output value/);
+  assert.throws(() => parseFolderEntitiesOutputFormat(""), /Invalid --output value/);
+
+  assert.equal(extractOutputFormatArg(["--folder-id", "42"], "table"), "table");
+  assert.equal(extractOutputFormatArg(["--output="], "table"), "");
+  assert.equal(extractOutputFormatArg(["-o="], "table"), "");
+  assert.equal(extractOutputFormatArg(["-o", ""], "table"), "");
+  assert.equal(extractOutputFormatArg(["--output", "json", "-o="], "json"), "");
+  assert.throws(
+    () => parseFolderEntitiesOutputFormat(extractOutputFormatArg(["--output="], "table")),
+    /Invalid --output value/
+  );
+  assert.throws(
+    () => parseFolderEntitiesOutputFormat(extractOutputFormatArg(["-o", ""], "table")),
+    /Invalid --output value/
+  );
 });
 
 Deno.test("flattenFolderEntities and formatFolderEntitiesCompact produce summary rows in entity order", () => {
