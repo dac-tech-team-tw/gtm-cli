@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { Command } from "@cliffy/command";
 import {
   applyResourceFilters,
   compileListFilters,
   fetchFilteredResources,
   parseListCommandArgs,
   resolveAllowedFolderIds,
+  type ResolvedListCommandArgs,
 } from "./filter.ts";
 
 Deno.test("parseListCommandArgs parses options in a single pass without re-interpreting consumed flag values", () => {
@@ -196,4 +198,57 @@ Deno.test("applyResourceFilters and fetchFilteredResources handle union/intersec
     applyResourceFilters(resources, f3, null).map((r) => r.id),
     ["2", "4"]
   );
+});
+
+Deno.test("Cliffy integration: parseListCommandArgs stays aligned with Cliffy flag spellings (--o=, ---folder-name, -qo=)", async () => {
+  async function runThroughCliffy(args: string[]): Promise<ResolvedListCommandArgs> {
+    let resolved: ResolvedListCommandArgs | undefined;
+    const cmd = new Command()
+      .name("list")
+      .noExit()
+      .option("-q, --quiet", "Quiet")
+      .option("-v, --verbose", "Verbose")
+      .option("-a, --account-id <id:string>", "Account ID")
+      .option("-c, --container-id <id:string>", "Container ID")
+      .option("-w, --workspace-id <id:string>", "Workspace ID")
+      .option("--folder-id <id:string>", "Folder ID", { collect: true })
+      .option("--folder-name <pattern:string>", "Folder name", { collect: true })
+      .option("--name <pattern:string>", "Name", { collect: true })
+      .option("--type <type:string>", "Type", { collect: true })
+      .option("-o, --output <format:string>", "Output format", { default: "table" })
+      .action(function (options) {
+        resolved = parseListCommandArgs(this.getRawArgs(), options);
+      });
+    await cmd.parse(args);
+    return resolved!;
+  }
+
+  // `--o= --output=json` must fail with Invalid --output value
+  await assert.rejects(
+    runThroughCliffy(["--o=", "--output=json"]),
+    /Invalid --output value/
+  );
+
+  // `-qo= --output=json` must fail with Invalid --output value
+  await assert.rejects(
+    runThroughCliffy(["-qo=", "--output=json"]),
+    /Invalid --output value/
+  );
+
+  // `---folder-name '--folder-id=20' -o json` must treat `--folder-id=20` as folder-name value, NOT folder-id
+  const tripleDash = await runThroughCliffy(["---folder-name", "--folder-id=20", "-o", "json"]);
+  assert.equal(tripleDash.format, "json");
+  assert.equal(tripleDash.filters.folderIds.size, 0);
+  assert.equal(tripleDash.filters.folderNamePatterns.length, 1);
+  assert.equal(tripleDash.filters.folderNamePatterns[0].source, "--folder-id=20");
+
+  // `-o json --name '--output=compact'` must keep json format
+  const outputInName = await runThroughCliffy(["-o", "json", "--name", "--output=compact"]);
+  assert.equal(outputInName.format, "json");
+  assert.equal(outputInName.filters.namePatterns[0].source, "--output=compact");
+
+  // `--name '^Foo '` preserves trailing space through Cliffy
+  const trailingSpace = await runThroughCliffy(["--name", "^Foo "]);
+  assert.equal(trailingSpace.filters.namePatterns[0].test("Foo bar"), true);
+  assert.equal(trailingSpace.filters.namePatterns[0].test("Foobar"), false);
 });

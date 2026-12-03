@@ -81,41 +81,54 @@ export function parseListCommandArgs(
       break;
     }
 
-    if (arg.startsWith("--")) {
-      const body = arg.slice(2);
-      const eqIdx = body.indexOf("=");
-      if (eqIdx !== -1) {
-        const flagName = body.slice(0, eqIdx);
-        if (LONG_VALUE_FLAGS.has(flagName)) {
-          record(flagName, body.slice(eqIdx + 1));
-        }
-      } else if (LONG_VALUE_FLAGS.has(body)) {
-        record(body, rawArgs[i + 1] ?? "");
+    if (!arg.startsWith("-") || arg === "-") {
+      continue;
+    }
+
+    // Cliffy strips all leading dashes when matching flag names (so `--o` and `---folder-name`
+    // are accepted by Cliffy). Mirror that normalization here so scanner and Cliffy stay aligned.
+    const body = arg.replace(/^-+/, "");
+    if (!body) {
+      continue;
+    }
+
+    const eqIdx = body.indexOf("=");
+    const flagPart = eqIdx === -1 ? body : body.slice(0, eqIdx);
+    const attachedVal = eqIdx === -1 ? undefined : body.slice(eqIdx + 1);
+
+    if (LONG_VALUE_FLAGS.has(flagPart)) {
+      if (attachedVal !== undefined) {
+        record(flagPart, attachedVal);
+      } else {
+        record(flagPart, rawArgs[i + 1] ?? "");
         i++;
       }
       continue;
     }
 
-    // Short flags and combined short flags (e.g. `-o`, `-qo=`, `-qvo json`, `-a 123`)
-    if (arg.startsWith("-") && arg.length > 1) {
-      const body = arg.slice(1);
-      const eqIdx = body.indexOf("=");
-      const flagsPart = eqIdx === -1 ? body : body.slice(0, eqIdx);
-      const attachedVal = eqIdx === -1 ? undefined : body.slice(eqIdx + 1);
+    if (SHORT_VALUE_FLAGS.has(flagPart)) {
+      const canonical = flagPart === "o" ? "output" : flagPart;
+      if (attachedVal !== undefined) {
+        record(canonical, attachedVal);
+      } else {
+        record(canonical, rawArgs[i + 1] ?? "");
+        i++;
+      }
+      continue;
+    }
 
-      for (let j = 0; j < flagsPart.length; j++) {
-        const ch = flagsPart[j];
+    // Combined short flags (e.g. `-qo=`, `-qvo json`, `-ojson`)
+    if (!arg.startsWith("--")) {
+      for (let j = 0; j < flagPart.length; j++) {
+        const ch = flagPart[j];
         if (SHORT_VALUE_FLAGS.has(ch)) {
           const canonical = ch === "o" ? "output" : ch;
-          const rest = flagsPart.slice(j + 1);
+          const rest = flagPart.slice(j + 1);
           if (attachedVal !== undefined) {
-            // e.g. `-o=json`, `-qo=`, `-o=`
             record(canonical, rest ? `${rest}=${attachedVal}` : attachedVal);
           } else if (rest.length > 0) {
-            // e.g. `-ojson`
             record(canonical, rest);
           } else {
-            // e.g. `-o json`, `-qo ''`
             record(canonical, rawArgs[i + 1] ?? "");
             i++;
           }
