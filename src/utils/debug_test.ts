@@ -1,42 +1,79 @@
 import assert from "node:assert/strict";
 import {
+  clearRedactedSecrets,
   createDebugFetch,
   redactBodyText,
   redactHeaders,
   redactHeaderValue,
+  redactUrl,
+  registerRedactedSecret,
 } from "./debug.ts";
-import { formatApiError, getHttpStatus } from "./errors.ts";
+import { formatApiError, getHttpStatus, isQuotaOrRateLimitError } from "./errors.ts";
 
-Deno.test("redactHeaderValue redacts Authorization and Cookie headers while preserving safe headers", () => {
+Deno.test("redactHeaderValue redacts Authorization, Cookie, and API key headers while preserving safe headers", () => {
   assert.equal(redactHeaderValue("Authorization", "Bearer ya29.secret-token"), "Bearer <redacted>");
   assert.equal(redactHeaderValue("authorization", "Basic dXNlcjpwYXNz"), "Basic <redacted>");
   assert.equal(redactHeaderValue("Cookie", "sid=abc123"), "<redacted>");
   assert.equal(redactHeaderValue("X-Api-Key", "secret-key"), "<redacted>");
+  assert.equal(redactHeaderValue("X-Goog-Api-Key", "AIza-fake-key"), "<redacted>");
   assert.equal(redactHeaderValue("Content-Type", "application/json"), "application/json");
 });
 
-Deno.test("redactHeaders normalizes HeadersInit and redacts sensitive entries", () => {
+Deno.test("redactHeaders normalizes HeadersInit and redacts sensitive entries including x-goog-api-key", () => {
+  clearRedactedSecrets();
   const redacted = redactHeaders({
     Authorization: "Bearer super-secret",
+    "X-Goog-Api-Key": "AIza-secret-999",
     "User-Agent": "gtm-cli",
   });
 
   assert.equal(redacted["authorization"], "Bearer <redacted>");
+  assert.equal(redacted["x-goog-api-key"], "<redacted>");
   assert.equal(redacted["user-agent"], "gtm-cli");
+  clearRedactedSecrets();
 });
 
-Deno.test("redactBodyText masks token fields and truncates long payloads", () => {
-  const raw = '{"access_token":"abc","refresh_token":"def","message":"ok"}';
-  assert.equal(
-    redactBodyText(raw),
-    '{"access_token":"<redacted>","refresh_token":"<redacted>","message":"ok"}'
+Deno.test("redactUrl redacts access_token and key query parameters", () => {
+  clearRedactedSecrets();
+  const cleaned = redactUrl(
+    "https://tagmanager.googleapis.com/tagmanager/v2/accounts/1?access_token=ya29.url-secret&key=AIzaUrlKey&pageToken=abc"
   );
+
+  assert.ok(!cleaned.includes("ya29.url-secret"));
+  assert.ok(!cleaned.includes("AIzaUrlKey"));
+  assert.ok(cleaned.includes("pageToken=abc"));
+  clearRedactedSecrets();
+});
+
+Deno.test("redactBodyText masks nested JSON credentials, escaped quotes, and truncates long payloads", () => {
+  clearRedactedSecrets();
+  const payload = JSON.stringify({
+    access_token: "tok-123",
+    refresh_token: "ref-456",
+    client_secret: 'prefix"escaped-tail',
+    nested: {
+      authorization: "Bearer nested-bearer-secret",
+      "x-goog-api-key": "nested-goog-key",
+    },
+    message: "ok",
+  });
+
+  const redacted = redactBodyText(payload);
+  assert.ok(!redacted.includes("tok-123"));
+  assert.ok(!redacted.includes("ref-456"));
+  assert.ok(!redacted.includes("prefix"));
+  assert.ok(!redacted.includes("escaped-tail"));
+  assert.ok(!redacted.includes("nested-bearer-secret"));
+  assert.ok(!redacted.includes("nested-goog-key"));
+  assert.ok(redacted.includes('"message": "ok"'));
 
   const longText = "x".repeat(50);
   assert.equal(redactBodyText(longText, 10), "xxxxxxxxxx... (truncated, 50 chars total)");
+  clearRedactedSecrets();
 });
 
 Deno.test("createDebugFetch passes through silently when disabled", async () => {
+  clearRedactedSecrets();
   const logs: string[] = [];
   const wrapped = createDebugFetch(
     () => Promise.resolve(new Response("ok", { status: 200 })),
@@ -48,34 +85,73 @@ Deno.test("createDebugFetch passes through silently when disabled", async () => 
   assert.equal(logs.length, 0);
 });
 
-Deno.test("createDebugFetch logs request, redacted headers, status, and error body when enabled", async () => {
+Deno.test("createDebugFetch and formatApiError never leak echoed tokens, URL secrets, or API keys", async () => {
+  clearRedactedSecrets();
+  const fakeToken = "ya29.echoed-secret-token-xyz";
+  const fakeApiKey = "AIza-fake-goog-key-789";
+  const fakeClientSecret = 'sec"ret-tail-42';
+
   const logs: string[] = [];
-  const errorPayload = JSON.stringify({
-    error: { code: 404, message: "Not found or permission denied." },
-  });
+  const errorBody = {
+    error: {
+      code: 404,
+      message: `Not found for token ${fakeToken}`,
+      details: {
+        authorization: `Bearer ${fakeToken}`,
+        client_secret: fakeClientSecret,
+      },
+    },
+  };
+  const errorPayload = JSON.stringify(errorBody);
+
   const wrapped = createDebugFetch(
     () => Promise.resolve(new Response(errorPayload, { status: 404, statusText: "Not Found" })),
     { isEnabled: () => true, log: (line) => logs.push(line) }
   );
 
-  const res = await wrapped("https://tagmanager.googleapis.com/tagmanager/v2/accounts/1/folders/2:entities", {
+  const requestUrl =
+    `https://tagmanager.googleapis.com/tagmanager/v2/accounts/1/folders/2:entities?access_token=${fakeToken}`;
+  const res = await wrapped(requestUrl, {
     method: "POST",
-    headers: { Authorization: "Bearer top-secret-token" },
+    headers: {
+      Authorization: `Bearer ${fakeToken}`,
+      "x-goog-api-key": fakeApiKey,
+    },
   });
 
   assert.equal(res.status, 404);
   // Original response body must remain readable by caller
   assert.equal(await res.text(), errorPayload);
 
-  const joined = logs.join("\n");
-  assert.ok(joined.includes("--> POST https://tagmanager.googleapis.com/tagmanager/v2/accounts/1/folders/2:entities"));
-  assert.ok(joined.includes("Bearer <redacted>"));
-  assert.ok(!joined.includes("top-secret-token"));
-  assert.ok(joined.includes("<-- 404 Not Found"));
-  assert.ok(joined.includes("Not found or permission denied."));
+  const err = Object.assign(new Error(`Not found for token ${fakeToken}`), {
+    status: 404,
+    config: {
+      method: "post",
+      url: requestUrl,
+    },
+    response: {
+      status: 404,
+      statusText: "Not Found",
+      data: errorBody,
+    },
+  });
+
+  const verboseErr = formatApiError(err, { verbose: true });
+  const normalErr = formatApiError(err, { verbose: false });
+  const combinedStderr = [...logs, verboseErr, normalErr].join("\n");
+
+  assert.ok(combinedStderr.includes("--> POST https://tagmanager.googleapis.com/tagmanager/v2/accounts/1/folders/2:entities"));
+  assert.ok(combinedStderr.includes("<-- 404 Not Found"));
+  assert.ok(!combinedStderr.includes(fakeToken));
+  assert.ok(!combinedStderr.includes(fakeApiKey));
+  assert.ok(!combinedStderr.includes("ret-tail-42"));
+  assert.ok(!combinedStderr.includes('sec"ret'));
+  clearRedactedSecrets();
 });
 
-Deno.test("formatApiError includes HTTP status, URL, and response body only in verbose mode", () => {
+Deno.test("formatApiError includes HTTP status, redacted URL, and response body only in verbose mode", () => {
+  clearRedactedSecrets();
+  registerRedactedSecret("secret-in-msg");
   const err = Object.assign(new Error("Not found or permission denied."), {
     status: 404,
     config: {
@@ -102,4 +178,27 @@ Deno.test("formatApiError includes HTTP status, URL, and response body only in v
   assert.ok(verboseOutput.includes("Not found or permission denied."));
   assert.ok(verboseOutput.includes("HTTP 404 Not Found (POST https://tagmanager.googleapis.com/tagmanager/v2/accounts/1/folders/2:entities)"));
   assert.ok(verboseOutput.includes('"status": "NOT_FOUND"'));
+  clearRedactedSecrets();
+});
+
+Deno.test("isQuotaOrRateLimitError identifies 403 quota/rate-limit errors and 429 responses", () => {
+  const rateLimit403 = Object.assign(new Error("Quota exceeded"), {
+    status: 403,
+    errors: [{ reason: "rateLimitExceeded", message: "Quota exceeded" }],
+  });
+  const resourceExhausted403 = Object.assign(new Error("Limit exceeded"), {
+    response: {
+      status: 403,
+      data: { error: { code: 403, status: "RESOURCE_EXHAUSTED" } },
+    },
+  });
+  const permission403 = Object.assign(new Error("Not found or permission denied."), {
+    status: 403,
+    errors: [{ reason: "forbidden", message: "Not found or permission denied." }],
+  });
+
+  assert.equal(isQuotaOrRateLimitError(rateLimit403), true);
+  assert.equal(isQuotaOrRateLimitError(resourceExhausted403), true);
+  assert.equal(isQuotaOrRateLimitError({ status: 429 }), true);
+  assert.equal(isQuotaOrRateLimitError(permission403), false);
 });

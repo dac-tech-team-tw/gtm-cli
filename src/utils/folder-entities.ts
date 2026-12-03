@@ -3,7 +3,7 @@
  */
 
 import type { Folder, FolderEntities, Tag, Trigger, Variable } from "../api/client.ts";
-import { getHttpStatus } from "./errors.ts";
+import { getHttpStatus, isQuotaOrRateLimitError } from "./errors.ts";
 
 export interface FolderEntitiesResult {
   tag: Tag[];
@@ -32,6 +32,7 @@ async function collectPages<T>(
   key: string
 ): Promise<T[]> {
   const items: T[] = [];
+  const seenTokens = new Set<string>();
   let pageToken: string | undefined;
 
   do {
@@ -40,7 +41,15 @@ async function collectPages<T>(
     if (pageItems) {
       items.push(...pageItems);
     }
-    pageToken = response.data?.nextPageToken || undefined;
+
+    const nextToken = response.data?.nextPageToken || undefined;
+    if (nextToken) {
+      if (seenTokens.has(nextToken)) {
+        throw new Error(`Pagination loop detected while listing ${key}: repeated nextPageToken`);
+      }
+      seenTokens.add(nextToken);
+    }
+    pageToken = nextToken;
   } while (pageToken);
 
   return items;
@@ -49,10 +58,9 @@ async function collectPages<T>(
 /**
  * Fetch all entities (tags, triggers, variables) in a folder with full pagination.
  *
- * If the GTM API `folders.entities` POST endpoint returns 403/404 (for example,
- * read-only container permissions where `folders.get` succeeds but `POST :entities`
- * is rejected), verifies the folder exists via `folders.get` and falls back to
- * listing workspace tags/triggers/variables filtered by `parentFolderId`.
+ * If the GTM API `folders.entities` POST endpoint returns 403/404 (excluding quota/rate-limit
+ * errors), verifies the folder exists via `folders.get` and falls back to listing workspace
+ * tags/triggers/variables filtered by `parentFolderId`.
  */
 export async function fetchFolderEntities(
   api: FolderEntitiesApi,
@@ -68,6 +76,7 @@ export async function fetchFolderEntities(
     variable: [],
   };
 
+  const seenTokens = new Set<string>();
   let pageToken: string | undefined;
   let isFirstPage = true;
 
@@ -82,14 +91,21 @@ export async function fetchFolderEntities(
       if (data.trigger) result.trigger.push(...data.trigger);
       if (data.variable) result.variable.push(...data.variable);
 
-      pageToken = data.nextPageToken || undefined;
+      const nextToken = data.nextPageToken || undefined;
+      if (nextToken) {
+        if (seenTokens.has(nextToken)) {
+          throw new Error("Pagination loop detected while listing folder entities: repeated nextPageToken");
+        }
+        seenTokens.add(nextToken);
+      }
+      pageToken = nextToken;
       isFirstPage = false;
     } while (pageToken);
 
     return result;
   } catch (err) {
     const status = getHttpStatus(err);
-    if (!isFirstPage || (status !== 403 && status !== 404)) {
+    if (!isFirstPage || (status !== 403 && status !== 404) || isQuotaOrRateLimitError(err)) {
       throw err;
     }
 

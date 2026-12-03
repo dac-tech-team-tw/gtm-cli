@@ -255,9 +255,11 @@ export const foldersCommand = new Command()
         options.folderId,
         {
           onFallback: (status) => {
-            console.error(
-              `Warning: folders.entities returned HTTP ${status}; falling back to listing workspace resources filtered by folderId ${options.folderId}.`
-            );
+            if (!(options as { quiet?: boolean }).quiet) {
+              console.error(
+                `Warning: folders.entities returned HTTP ${status}; falling back to listing workspace resources filtered by folderId ${options.folderId}.`
+              );
+            }
           },
         }
       );

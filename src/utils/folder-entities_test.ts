@@ -1,12 +1,19 @@
 import assert from "node:assert/strict";
 import { fetchFolderEntities, type FolderEntitiesApi } from "./folder-entities.ts";
 
-function makeHttpError(status: number, message: string): Error {
+function makeHttpError(status: number, message: string, reason?: string): Error {
   return Object.assign(new Error(message), {
     status,
+    errors: reason ? [{ message, reason }] : undefined,
     response: {
       status,
-      data: { error: { code: status, message } },
+      data: {
+        error: {
+          code: status,
+          message,
+          errors: reason ? [{ message, reason }] : undefined,
+        },
+      },
     },
   });
 }
@@ -48,6 +55,24 @@ Deno.test("fetchFolderEntities merges tag, trigger, and variable arrays across p
   assert.deepEqual(result.tag.map((t) => t.tagId), ["1", "2"]);
   assert.deepEqual(result.trigger.map((t) => t.triggerId), ["10"]);
   assert.deepEqual(result.variable.map((v) => v.variableId), ["20"]);
+});
+
+Deno.test("fetchFolderEntities returns empty arrays for an empty folder", async () => {
+  const api: FolderEntitiesApi = {
+    entities: () => Promise.resolve({ data: {} }),
+    getFolder: () => Promise.reject(new Error("should not call getFolder")),
+    listTags: () => Promise.reject(new Error("should not call listTags")),
+    listTriggers: () => Promise.reject(new Error("should not call listTriggers")),
+    listVariables: () => Promise.reject(new Error("should not call listVariables")),
+  };
+
+  const result = await fetchFolderEntities(
+    api,
+    "accounts/1/containers/2/workspaces/3/folders/42",
+    "42"
+  );
+
+  assert.deepEqual(result, { tag: [], trigger: [], variable: [] });
 });
 
 Deno.test("fetchFolderEntities falls back to filtered workspace lists when entities returns 404/403 but folder is readable", async () => {
@@ -99,6 +124,22 @@ Deno.test("fetchFolderEntities falls back to filtered workspace lists when entit
   assert.deepEqual(result.variable.map((v) => v.variableId), ["20"]);
 });
 
+Deno.test("fetchFolderEntities does NOT fall back on 403 quota/rate-limit errors", async () => {
+  const api: FolderEntitiesApi = {
+    entities: () =>
+      Promise.reject(makeHttpError(403, "Quota exceeded for quota metric.", "rateLimitExceeded")),
+    getFolder: () => Promise.reject(new Error("should not call getFolder on quota error")),
+    listTags: () => Promise.reject(new Error("should not call listTags on quota error")),
+    listTriggers: () => Promise.reject(new Error("should not call listTriggers on quota error")),
+    listVariables: () => Promise.reject(new Error("should not call listVariables on quota error")),
+  };
+
+  await assert.rejects(
+    fetchFolderEntities(api, "accounts/1/containers/2/workspaces/3/folders/42", "42"),
+    { message: "Quota exceeded for quota metric." }
+  );
+});
+
 Deno.test("fetchFolderEntities rethrows original error when folder itself is not found", async () => {
   const api: FolderEntitiesApi = {
     entities: () => Promise.reject(makeHttpError(404, "Not found or permission denied.")),
@@ -126,5 +167,78 @@ Deno.test("fetchFolderEntities rethrows non-403/404 errors without calling getFo
   await assert.rejects(
     fetchFolderEntities(api, "accounts/1/containers/2/workspaces/3/folders/42", "42"),
     { message: "Internal Server Error" }
+  );
+});
+
+Deno.test("fetchFolderEntities rejects on 403/404 during second page without falling back", async () => {
+  let calls = 0;
+  const api: FolderEntitiesApi = {
+    entities: () => {
+      calls++;
+      if (calls === 1) {
+        return Promise.resolve({
+          data: { tag: [{ tagId: "1" }], nextPageToken: "page-2" },
+        });
+      }
+      return Promise.reject(makeHttpError(404, "Page 2 failed"));
+    },
+    getFolder: () => Promise.reject(new Error("should not fall back on page 2")),
+    listTags: () => Promise.reject(new Error("should not call listTags")),
+    listTriggers: () => Promise.reject(new Error("should not call listTriggers")),
+    listVariables: () => Promise.reject(new Error("should not call listVariables")),
+  };
+
+  await assert.rejects(
+    fetchFolderEntities(api, "accounts/1/containers/2/workspaces/3/folders/42", "42"),
+    { message: "Page 2 failed" }
+  );
+});
+
+Deno.test("fetchFolderEntities rejects if fallback list fails mid-way without returning partial results", async () => {
+  const api: FolderEntitiesApi = {
+    entities: () => Promise.reject(makeHttpError(403, "Not found or permission denied.")),
+    getFolder: () => Promise.resolve({ data: { folderId: "42", name: "Team A" } }),
+    listTags: () => Promise.resolve({ data: { tag: [{ tagId: "1", parentFolderId: "42" }] } }),
+    listTriggers: () => Promise.resolve({ data: { trigger: [] } }),
+    listVariables: () => Promise.reject(makeHttpError(503, "Variables service unavailable")),
+  };
+
+  await assert.rejects(
+    fetchFolderEntities(api, "accounts/1/containers/2/workspaces/3/folders/42", "42"),
+    { message: "Variables service unavailable" }
+  );
+});
+
+Deno.test("fetchFolderEntities detects repeated nextPageToken in both main and fallback pagination", async () => {
+  const mainLoopApi: FolderEntitiesApi = {
+    entities: () =>
+      Promise.resolve({
+        data: { tag: [{ tagId: "1" }], nextPageToken: "stuck-token" },
+      }),
+    getFolder: () => Promise.reject(new Error("should not call getFolder")),
+    listTags: () => Promise.reject(new Error("should not call listTags")),
+    listTriggers: () => Promise.reject(new Error("should not call listTriggers")),
+    listVariables: () => Promise.reject(new Error("should not call listVariables")),
+  };
+
+  await assert.rejects(
+    fetchFolderEntities(mainLoopApi, "accounts/1/containers/2/workspaces/3/folders/42", "42"),
+    /Pagination loop detected/
+  );
+
+  const fallbackLoopApi: FolderEntitiesApi = {
+    entities: () => Promise.reject(makeHttpError(404, "Not found or permission denied.")),
+    getFolder: () => Promise.resolve({ data: { folderId: "42" } }),
+    listTags: () =>
+      Promise.resolve({
+        data: { tag: [{ tagId: "1", parentFolderId: "42" }], nextPageToken: "stuck-tag-token" },
+      }),
+    listTriggers: () => Promise.resolve({ data: { trigger: [] } }),
+    listVariables: () => Promise.resolve({ data: { variable: [] } }),
+  };
+
+  await assert.rejects(
+    fetchFolderEntities(fallbackLoopApi, "accounts/1/containers/2/workspaces/3/folders/42", "42"),
+    /Pagination loop detected/
   );
 });

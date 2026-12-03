@@ -2,20 +2,51 @@
  * Debug / verbose HTTP logging utilities
  *
  * All debug output goes to stderr so stdout remains clean for JSON/piped output.
- * Sensitive headers (Authorization, Cookie, API keys) and token fields are redacted.
+ * Sensitive headers, URL query parameters, JSON fields, and known credential values
+ * are redacted across URLs, headers, bodies, and error messages.
  */
 
 let verboseFlag = false;
 
-const SENSITIVE_HEADERS = new Set([
+const SENSITIVE_HEADER_PATTERN = /(authorization|cookie|api[-_]?key|token|secret)/i;
+
+const SENSITIVE_QUERY_PARAMS = new Set([
+  "access_token",
+  "refresh_token",
+  "id_token",
+  "token",
+  "key",
+  "api_key",
+  "apikey",
+  "client_secret",
+]);
+
+const SENSITIVE_JSON_KEYS = new Set([
   "authorization",
   "proxy-authorization",
+  "proxy_authorization",
   "cookie",
   "set-cookie",
   "x-api-key",
+  "x-goog-api-key",
+  "access_token",
+  "accesstoken",
+  "refresh_token",
+  "refreshtoken",
+  "id_token",
+  "idtoken",
+  "client_secret",
+  "clientsecret",
+  "api_key",
+  "apikey",
+  "token",
 ]);
 
 const MAX_DEBUG_BODY_LENGTH = 4096;
+
+// Runtime registry of observed secret values (e.g. Bearer tokens, API keys)
+// so that even if an API echoes them back in a free-text error message, they are scrubbed.
+const registeredSecrets = new Set<string>();
 
 /**
  * Enable or disable verbose debug logging explicitly (e.g. from CLI flag)
@@ -41,11 +72,43 @@ export function isVerbose(): boolean {
 }
 
 /**
+ * Register a sensitive credential value to be scrubbed from all debug/error text
+ */
+export function registerRedactedSecret(secret: string | undefined): void {
+  if (!secret) return;
+  const trimmed = secret.trim();
+  if (trimmed.length >= 4) {
+    registeredSecrets.add(trimmed);
+  }
+}
+
+/**
+ * Clear registered secrets (primarily for tests)
+ */
+export function clearRedactedSecrets(): void {
+  registeredSecrets.clear();
+}
+
+function recordSensitiveHeaderSecret(name: string, value: string): void {
+  const lower = name.toLowerCase();
+  if (!SENSITIVE_HEADER_PATTERN.test(lower)) {
+    return;
+  }
+  if (lower === "authorization" || lower === "proxy-authorization") {
+    const match = value.match(/^\S+\s+(.+)$/);
+    if (match) {
+      registerRedactedSecret(match[1]);
+    }
+  }
+  registerRedactedSecret(value);
+}
+
+/**
  * Redact a single header value if the header name is sensitive
  */
 export function redactHeaderValue(name: string, value: string): string {
   const lower = name.toLowerCase();
-  if (!SENSITIVE_HEADERS.has(lower)) {
+  if (!SENSITIVE_HEADER_PATTERN.test(lower)) {
     return value;
   }
 
@@ -70,6 +133,7 @@ export function redactHeaders(headers?: HeadersInit): Record<string, string> {
 
   const normalized = new Headers(headers);
   normalized.forEach((value, key) => {
+    recordSensitiveHeaderSecret(key, value);
     result[key] = redactHeaderValue(key, value);
   });
 
@@ -77,13 +141,105 @@ export function redactHeaders(headers?: HeadersInit): Record<string, string> {
 }
 
 /**
- * Redact token-like fields from response/error text and truncate long bodies
+ * Redact sensitive query parameters and credentials in a URL string
+ */
+export function redactUrl(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.password) {
+      registerRedactedSecret(parsed.password);
+      parsed.password = "<redacted>";
+    }
+    for (const [key, value] of parsed.searchParams.entries()) {
+      if (SENSITIVE_QUERY_PARAMS.has(key.toLowerCase())) {
+        registerRedactedSecret(value);
+        parsed.searchParams.set(key, "<redacted>");
+      }
+    }
+    return redactFreeText(parsed.toString());
+  } catch {
+    return redactFreeText(rawUrl);
+  }
+}
+
+/**
+ * Scrub registered secret values and inline Bearer tokens from arbitrary text
+ */
+export function redactFreeText(text: string): string {
+  let result = text;
+
+  // Scrub Bearer / Basic credentials in free text
+  result = result.replace(/\b(Bearer|Basic)\s+[A-Za-z0-9\-._~+/]+=*/gi, "$1 <redacted>");
+
+  // Scrub sensitive query parameter values in embedded URLs
+  result = result.replace(
+    /([?&](?:access_token|refresh_token|id_token|token|key|api_key|apikey|client_secret)=)([^&\s"']+)/gi,
+    "$1<redacted>"
+  );
+
+  // Scrub any registered secrets (longest first to avoid partial overlaps)
+  if (registeredSecrets.size > 0) {
+    const secrets = Array.from(registeredSecrets).sort((a, b) => b.length - a.length);
+    for (const secret of secrets) {
+      if (result.includes(secret)) {
+        result = result.split(secret).join("<redacted>");
+      }
+      const encoded = encodeURIComponent(secret);
+      if (encoded !== secret && result.includes(encoded)) {
+        result = result.split(encoded).join("<redacted>");
+      }
+    }
+  }
+
+  return result;
+}
+
+/**
+ * Recursively redact sensitive fields in parsed JSON values
+ */
+export function redactJsonValue(value: unknown): unknown {
+  if (typeof value === "string") {
+    return redactFreeText(value);
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => redactJsonValue(item));
+  }
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (SENSITIVE_JSON_KEYS.has(k.toLowerCase())) {
+        if (typeof v === "string") {
+          recordSensitiveHeaderSecret(k, v);
+          out[k] = redactHeaderValue(k, v);
+        } else {
+          out[k] = "<redacted>";
+        }
+      } else {
+        out[k] = redactJsonValue(v);
+      }
+    }
+    return out;
+  }
+  return value;
+}
+
+/**
+ * Redact sensitive JSON fields, escaped string tokens, and known secrets from body text
  */
 export function redactBodyText(text: string, maxLength = MAX_DEBUG_BODY_LENGTH): string {
-  const redacted = text.replace(
-    /("(?:access_token|refresh_token|id_token|client_secret)"\s*:\s*)"[^"]*"/gi,
-    '$1"<redacted>"'
-  );
+  let redacted: string;
+
+  try {
+    const parsed = JSON.parse(text);
+    redacted = JSON.stringify(redactJsonValue(parsed), null, 2);
+  } catch {
+    // Non-JSON or malformed JSON fallback: handle escaped quotes inside JSON-like strings
+    redacted = text.replace(
+      /("(?:access_token|refresh_token|id_token|client_secret|authorization|api_key|x-api-key|x-goog-api-key)"\s*:\s*)"(?:\\.|[^"\\])*"/gi,
+      '$1"<redacted>"'
+    );
+    redacted = redactFreeText(redacted);
+  }
 
   if (redacted.length > maxLength) {
     return `${redacted.slice(0, maxLength)}... (truncated, ${redacted.length} chars total)`;
@@ -108,13 +264,17 @@ export function createDebugFetch(
   const log = options.log ?? ((line: string) => console.error(line));
 
   return async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const rawHeaders = init?.headers ?? (input instanceof Request ? input.headers : undefined);
+    // Always register secrets from outgoing headers so formatApiError can scrub them even if verbose is toggled
+    const headers = redactHeaders(rawHeaders);
+
     if (!checkEnabled()) {
       return baseFetch(input, init);
     }
 
     const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
-    const url = input instanceof Request ? input.url : String(input);
-    const headers = redactHeaders(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+    const rawUrl = input instanceof Request ? input.url : String(input);
+    const url = redactUrl(rawUrl);
 
     log(`[debug] --> ${method} ${url}`);
     if (Object.keys(headers).length > 0) {
@@ -141,7 +301,7 @@ export function createDebugFetch(
       return response;
     } catch (err) {
       const elapsedMs = Date.now() - startedAt;
-      const message = err instanceof Error ? err.message : String(err);
+      const message = redactFreeText(err instanceof Error ? err.message : String(err));
       log(`[debug] <-- network error (${elapsedMs}ms): ${message}`);
       throw err;
     }
