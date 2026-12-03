@@ -1,5 +1,11 @@
 import assert from "node:assert/strict";
-import { fetchFolderEntities, type FolderEntitiesApi } from "./folder-entities.ts";
+import {
+  fetchFolderEntities,
+  flattenFolderEntities,
+  formatFolderEntitiesCompact,
+  parseFolderEntityKinds,
+  type FolderEntitiesApi,
+} from "./folder-entities.ts";
 
 function makeHttpError(status: number, message: string, reason?: string): Error {
   return Object.assign(new Error(message), {
@@ -286,4 +292,112 @@ Deno.test("fetchFolderEntities detects repeated nextPageToken in both main and f
     fetchFolderEntities(fallbackLoopApi, "accounts/1/containers/2/workspaces/3/folders/42", "42"),
     /Pagination loop detected/
   );
+});
+
+Deno.test("parseFolderEntityKinds supports defaults, singular/plural, comma-separated, and rejects invalid values", () => {
+  assert.deepEqual(
+    Array.from(parseFolderEntityKinds(undefined)),
+    ["tag", "trigger", "variable"]
+  );
+  assert.deepEqual(
+    Array.from(parseFolderEntityKinds(["Tags", "variable, triggers"])),
+    ["tag", "variable", "trigger"]
+  );
+  assert.deepEqual(Array.from(parseFolderEntityKinds(["tag"])), ["tag"]);
+
+  assert.throws(() => parseFolderEntityKinds([""]), /Invalid --kind value/);
+  assert.throws(() => parseFolderEntityKinds(["tag,"]), /Invalid --kind value/);
+  assert.throws(() => parseFolderEntityKinds(["folder"]), /Invalid --kind value/);
+});
+
+Deno.test("flattenFolderEntities and formatFolderEntitiesCompact produce summary rows in entity order", () => {
+  const entities = {
+    tag: [{ tagId: "980", name: "[JSO]FB-BaseCode-MA廣告", type: "html", fingerprint: "1001" }],
+    trigger: [{ triggerId: "594", name: "[JSO]Scroll", type: "scrollDepth", fingerprint: "1002" }],
+    variable: [{ variableId: "12", name: "GA4 ID", type: "c", fingerprint: "1003" }],
+  };
+
+  const allRows = flattenFolderEntities(entities);
+  assert.deepEqual(allRows, [
+    { entity: "tag", id: "980", name: "[JSO]FB-BaseCode-MA廣告", type: "html", fingerprint: "1001" },
+    { entity: "trigger", id: "594", name: "[JSO]Scroll", type: "scrollDepth", fingerprint: "1002" },
+    { entity: "variable", id: "12", name: "GA4 ID", type: "c", fingerprint: "1003" },
+  ]);
+
+  assert.deepEqual(formatFolderEntitiesCompact(allRows), [
+    "tag\t980\t[JSO]FB-BaseCode-MA廣告",
+    "trigger\t594\t[JSO]Scroll",
+    "variable\t12\tGA4 ID",
+  ]);
+
+  const onlyTags = flattenFolderEntities(entities, parseFolderEntityKinds(["tag"]));
+  assert.deepEqual(onlyTags.map((r) => r.entity), ["tag"]);
+});
+
+Deno.test("fetchFolderEntities respects kinds in both main and fallback paths without calling unrequested list APIs", async () => {
+  const mainApi: FolderEntitiesApi = {
+    entities: () =>
+      Promise.resolve({
+        data: {
+          tag: [{ tagId: "1", name: "T1" }],
+          trigger: [{ triggerId: "2", name: "Tr1" }],
+          variable: [{ variableId: "3", name: "V1" }],
+        },
+      }),
+    getFolder: () => Promise.reject(new Error("should not call getFolder")),
+    listTags: () => Promise.reject(new Error("should not call listTags")),
+    listTriggers: () => Promise.reject(new Error("should not call listTriggers")),
+    listVariables: () => Promise.reject(new Error("should not call listVariables")),
+  };
+
+  const mainFiltered = await fetchFolderEntities(
+    mainApi,
+    "accounts/1/containers/2/workspaces/3/folders/42",
+    "42",
+    { kinds: parseFolderEntityKinds(["tag"]) }
+  );
+  assert.deepEqual(mainFiltered.tag.map((t) => t.tagId), ["1"]);
+  assert.deepEqual(mainFiltered.trigger, []);
+  assert.deepEqual(mainFiltered.variable, []);
+
+  let listTagsCalls = 0;
+  let listTriggersCalls = 0;
+  let listVariablesCalls = 0;
+
+  const fallbackApi: FolderEntitiesApi = {
+    entities: () => Promise.reject(makeHttpError(404, "Not found or permission denied.")),
+    getFolder: () => Promise.resolve({ data: { folderId: "42" } }),
+    listTags: () => {
+      listTagsCalls++;
+      return Promise.resolve({
+        data: {
+          tag: [
+            { tagId: "1", name: "Keep", parentFolderId: "42" },
+            { tagId: "2", name: "Skip", parentFolderId: "99" },
+          ],
+        },
+      });
+    },
+    listTriggers: () => {
+      listTriggersCalls++;
+      return Promise.resolve({ data: { trigger: [] } });
+    },
+    listVariables: () => {
+      listVariablesCalls++;
+      return Promise.resolve({ data: { variable: [] } });
+    },
+  };
+
+  const fallbackFiltered = await fetchFolderEntities(
+    fallbackApi,
+    "accounts/1/containers/2/workspaces/3/folders/42",
+    "42",
+    { kinds: parseFolderEntityKinds(["tag"]) }
+  );
+  assert.deepEqual(fallbackFiltered.tag.map((t) => t.tagId), ["1"]);
+  assert.deepEqual(fallbackFiltered.trigger, []);
+  assert.deepEqual(fallbackFiltered.variable, []);
+  assert.equal(listTagsCalls, 1);
+  assert.equal(listTriggersCalls, 0);
+  assert.equal(listVariablesCalls, 0);
 });

@@ -1,14 +1,39 @@
 /**
- * Folder entities fetching with pagination and read-only fallback
+ * Folder entities fetching, kind filtering, and table/compact formatting
  */
 
 import type { Folder, FolderEntities, Tag, Trigger, Variable } from "../api/client.ts";
 import { getHttpStatus, isQuotaOrRateLimitError } from "./errors.ts";
 
+export type FolderEntityKind = "tag" | "trigger" | "variable";
+
+export const ALL_FOLDER_ENTITY_KINDS: readonly FolderEntityKind[] = [
+  "tag",
+  "trigger",
+  "variable",
+];
+
+const KIND_ALIASES: Record<string, FolderEntityKind> = {
+  tag: "tag",
+  tags: "tag",
+  trigger: "trigger",
+  triggers: "trigger",
+  variable: "variable",
+  variables: "variable",
+};
+
 export interface FolderEntitiesResult {
   tag: Tag[];
   trigger: Trigger[];
   variable: Variable[];
+}
+
+export interface FolderEntityRow {
+  entity: FolderEntityKind;
+  id: string;
+  name: string;
+  type: string;
+  fingerprint: string;
 }
 
 export interface FolderEntitiesApi {
@@ -23,6 +48,94 @@ export interface FolderEntitiesApi {
   listVariables: (
     pageToken?: string
   ) => Promise<{ data: { variable?: Variable[]; nextPageToken?: string | null } }>;
+}
+
+/**
+ * Parse repeatable / comma-separated `--kind` values (accepts singular or plural).
+ * Defaults to all three kinds when omitted.
+ */
+export function parseFolderEntityKinds(inputs?: string[]): Set<FolderEntityKind> {
+  if (!inputs || inputs.length === 0) {
+    return new Set(ALL_FOLDER_ENTITY_KINDS);
+  }
+
+  const kinds = new Set<FolderEntityKind>();
+  for (const rawInput of inputs) {
+    const parts = rawInput.split(",");
+    for (const part of parts) {
+      const normalized = part.trim().toLowerCase();
+      if (!normalized) {
+        throw new Error(
+          `Invalid --kind value: ${JSON.stringify(rawInput)}. Valid values: tag, trigger, variable`
+        );
+      }
+      const mapped = KIND_ALIASES[normalized];
+      if (!mapped) {
+        throw new Error(
+          `Invalid --kind value: ${JSON.stringify(part.trim())}. Valid values: tag, trigger, variable`
+        );
+      }
+      kinds.add(mapped);
+    }
+  }
+
+  return kinds;
+}
+
+/**
+ * Flatten folder entities into summary rows for table and compact outputs.
+ */
+export function flattenFolderEntities(
+  entities: FolderEntitiesResult,
+  kinds?: Set<FolderEntityKind>
+): FolderEntityRow[] {
+  const activeKinds = kinds ?? new Set(ALL_FOLDER_ENTITY_KINDS);
+  const rows: FolderEntityRow[] = [];
+
+  if (activeKinds.has("tag")) {
+    for (const tag of entities.tag) {
+      rows.push({
+        entity: "tag",
+        id: tag.tagId ?? "",
+        name: tag.name ?? "",
+        type: tag.type ?? "",
+        fingerprint: tag.fingerprint ?? "",
+      });
+    }
+  }
+
+  if (activeKinds.has("trigger")) {
+    for (const trigger of entities.trigger) {
+      rows.push({
+        entity: "trigger",
+        id: trigger.triggerId ?? "",
+        name: trigger.name ?? "",
+        type: trigger.type ?? "",
+        fingerprint: trigger.fingerprint ?? "",
+      });
+    }
+  }
+
+  if (activeKinds.has("variable")) {
+    for (const variable of entities.variable) {
+      rows.push({
+        entity: "variable",
+        id: variable.variableId ?? "",
+        name: variable.name ?? "",
+        type: variable.type ?? "",
+        fingerprint: variable.fingerprint ?? "",
+      });
+    }
+  }
+
+  return rows;
+}
+
+/**
+ * Format flattened folder entity rows as tab-separated compact lines: `<entity>\t<id>\t<name>`
+ */
+export function formatFolderEntitiesCompact(rows: FolderEntityRow[]): string[] {
+  return rows.map((row) => `${row.entity}\t${row.id}\t${row.name}`);
 }
 
 async function collectPages<T>(
@@ -60,16 +173,18 @@ async function collectPages<T>(
  *
  * If the GTM API `folders.entities` POST endpoint returns 403/404 (excluding quota/rate-limit
  * errors), verifies the folder exists via `folders.get` and falls back to listing workspace
- * tags/triggers/variables filtered by `parentFolderId`.
+ * tags/triggers/variables filtered by `parentFolderId` (only querying requested `kinds`).
  */
 export async function fetchFolderEntities(
   api: FolderEntitiesApi,
   folderPath: string,
   folderId: string,
   options?: {
+    kinds?: Set<FolderEntityKind>;
     onFallback?: (status: number | undefined) => void;
   }
 ): Promise<FolderEntitiesResult> {
+  const kinds = options?.kinds ?? new Set(ALL_FOLDER_ENTITY_KINDS);
   const result: FolderEntitiesResult = {
     tag: [],
     trigger: [],
@@ -87,9 +202,9 @@ export async function fetchFolderEntities(
         pageToken,
       });
       const data = response.data || {};
-      if (data.tag) result.tag.push(...data.tag);
-      if (data.trigger) result.trigger.push(...data.trigger);
-      if (data.variable) result.variable.push(...data.variable);
+      if (kinds.has("tag") && data.tag) result.tag.push(...data.tag);
+      if (kinds.has("trigger") && data.trigger) result.trigger.push(...data.trigger);
+      if (kinds.has("variable") && data.variable) result.variable.push(...data.variable);
 
       const nextToken = data.nextPageToken || undefined;
       if (nextToken) {
@@ -119,9 +234,13 @@ export async function fetchFolderEntities(
     options?.onFallback?.(status);
 
     const [allTags, allTriggers, allVariables] = await Promise.all([
-      collectPages<Tag>((token) => api.listTags(token), "tag"),
-      collectPages<Trigger>((token) => api.listTriggers(token), "trigger"),
-      collectPages<Variable>((token) => api.listVariables(token), "variable"),
+      kinds.has("tag") ? collectPages<Tag>((token) => api.listTags(token), "tag") : Promise.resolve([]),
+      kinds.has("trigger")
+        ? collectPages<Trigger>((token) => api.listTriggers(token), "trigger")
+        : Promise.resolve([]),
+      kinds.has("variable")
+        ? collectPages<Variable>((token) => api.listVariables(token), "variable")
+        : Promise.resolve([]),
     ]);
 
     return {
