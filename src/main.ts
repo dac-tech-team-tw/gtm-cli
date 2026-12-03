@@ -32,7 +32,7 @@ import {
   upgradeCommand,
   agentCommand,
 } from "./commands/mod.ts";
-import { printBanner, checkForUpdate, getUpgradeCommand } from "./utils/mod.ts";
+import { printBanner, checkForUpdate, getUpgradeCommand, setVerbose } from "./utils/mod.ts";
 
 // ANSI colors
 const YELLOW = "\x1b[33m";
@@ -79,6 +79,12 @@ const main = new Command()
   .example("AI agent guide", "gtm agent guide")
   // Global options
   .globalOption("-q, --quiet", "Suppress non-essential output")
+  .globalOption("-v, --verbose", "Print HTTP request/response debug info to stderr (redacts tokens)", {
+    value: (val: boolean) => {
+      setVerbose(val);
+      return val;
+    },
+  })
   .globalOption("--no-color", "Disable colored output")
   // Default action shows banner and help
   .action(function (options) {

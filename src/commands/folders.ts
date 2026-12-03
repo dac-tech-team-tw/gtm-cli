@@ -6,6 +6,7 @@ import { Command } from "@cliffy/command";
 import { getTagManagerClient, paginateAll, Folder } from "../api/mod.ts";
 import { getEffectiveValue } from "../config/store.ts";
 import { handleError, output, OutputFormat, success, requireOptions } from "../utils/mod.ts";
+import { fetchFolderEntities } from "../utils/folder-entities.ts";
 
 export const foldersCommand = new Command()
   .name("folders")
@@ -234,11 +235,34 @@ export const foldersCommand = new Command()
       requireOptions({ accountId, containerId, workspaceId }, ["accountId", "containerId", "workspaceId"]);
 
       const tagmanager = await getTagManagerClient();
-      const response = await tagmanager.accounts.containers.workspaces.folders.entities({
-        path: `accounts/${accountId}/containers/${containerId}/workspaces/${workspaceId}/folders/${options.folderId}`,
-      });
+      const parent = `accounts/${accountId}/containers/${containerId}/workspaces/${workspaceId}`;
+      const folderPath = `${parent}/folders/${options.folderId}`;
 
-      output(response.data, options.output as OutputFormat);
+      const entities = await fetchFolderEntities(
+        {
+          entities: (params) =>
+            tagmanager.accounts.containers.workspaces.folders.entities(params),
+          getFolder: (params) =>
+            tagmanager.accounts.containers.workspaces.folders.get(params),
+          listTags: (pageToken) =>
+            tagmanager.accounts.containers.workspaces.tags.list({ parent, pageToken }),
+          listTriggers: (pageToken) =>
+            tagmanager.accounts.containers.workspaces.triggers.list({ parent, pageToken }),
+          listVariables: (pageToken) =>
+            tagmanager.accounts.containers.workspaces.variables.list({ parent, pageToken }),
+        },
+        folderPath,
+        options.folderId,
+        {
+          onFallback: (status) => {
+            console.error(
+              `Warning: folders.entities returned HTTP ${status}; falling back to listing workspace resources filtered by folderId ${options.folderId}.`
+            );
+          },
+        }
+      );
+
+      output(entities, options.output as OutputFormat);
     } catch (err) {
       handleError(err);
     }

@@ -1,0 +1,130 @@
+import assert from "node:assert/strict";
+import { fetchFolderEntities, type FolderEntitiesApi } from "./folder-entities.ts";
+
+function makeHttpError(status: number, message: string): Error {
+  return Object.assign(new Error(message), {
+    status,
+    response: {
+      status,
+      data: { error: { code: status, message } },
+    },
+  });
+}
+
+Deno.test("fetchFolderEntities merges tag, trigger, and variable arrays across pages", async () => {
+  const seenTokens: Array<string | undefined> = [];
+  const api: FolderEntitiesApi = {
+    entities: ({ pageToken }) => {
+      seenTokens.push(pageToken);
+      if (!pageToken) {
+        return Promise.resolve({
+          data: {
+            tag: [{ tagId: "1", name: "Tag 1" }],
+            trigger: [{ triggerId: "10", name: "Trigger 1" }],
+            nextPageToken: "page-2",
+          },
+        });
+      }
+      return Promise.resolve({
+        data: {
+          tag: [{ tagId: "2", name: "Tag 2" }],
+          variable: [{ variableId: "20", name: "Var 1" }],
+        },
+      });
+    },
+    getFolder: () => Promise.reject(new Error("should not call getFolder")),
+    listTags: () => Promise.reject(new Error("should not call listTags")),
+    listTriggers: () => Promise.reject(new Error("should not call listTriggers")),
+    listVariables: () => Promise.reject(new Error("should not call listVariables")),
+  };
+
+  const result = await fetchFolderEntities(
+    api,
+    "accounts/1/containers/2/workspaces/3/folders/42",
+    "42"
+  );
+
+  assert.deepEqual(seenTokens, [undefined, "page-2"]);
+  assert.deepEqual(result.tag.map((t) => t.tagId), ["1", "2"]);
+  assert.deepEqual(result.trigger.map((t) => t.triggerId), ["10"]);
+  assert.deepEqual(result.variable.map((v) => v.variableId), ["20"]);
+});
+
+Deno.test("fetchFolderEntities falls back to filtered workspace lists when entities returns 404/403 but folder is readable", async () => {
+  let fallbackStatus: number | undefined;
+  const api: FolderEntitiesApi = {
+    entities: () => Promise.reject(makeHttpError(404, "Not found or permission denied.")),
+    getFolder: () => Promise.resolve({ data: { folderId: "42", name: "Team A" } }),
+    listTags: (pageToken) =>
+      Promise.resolve({
+        data: !pageToken
+          ? {
+            tag: [
+              { tagId: "1", name: "Keep 1", parentFolderId: "42" },
+              { tagId: "2", name: "Other", parentFolderId: "99" },
+            ],
+            nextPageToken: "t2",
+          }
+          : {
+            tag: [{ tagId: "3", name: "Keep 2", parentFolderId: "42" }],
+          },
+      }),
+    listTriggers: () =>
+      Promise.resolve({
+        data: {
+          trigger: [
+            { triggerId: "10", name: "Keep Trigger", parentFolderId: "42" },
+            { triggerId: "11", name: "Root Trigger" },
+          ],
+        },
+      }),
+    listVariables: () =>
+      Promise.resolve({
+        data: {
+          variable: [{ variableId: "20", name: "Keep Var", parentFolderId: "42" }],
+        },
+      }),
+  };
+
+  const result = await fetchFolderEntities(
+    api,
+    "accounts/1/containers/2/workspaces/3/folders/42",
+    "42",
+    { onFallback: (status) => { fallbackStatus = status; } }
+  );
+
+  assert.equal(fallbackStatus, 404);
+  assert.deepEqual(result.tag.map((t) => t.tagId), ["1", "3"]);
+  assert.deepEqual(result.trigger.map((t) => t.triggerId), ["10"]);
+  assert.deepEqual(result.variable.map((v) => v.variableId), ["20"]);
+});
+
+Deno.test("fetchFolderEntities rethrows original error when folder itself is not found", async () => {
+  const api: FolderEntitiesApi = {
+    entities: () => Promise.reject(makeHttpError(404, "Not found or permission denied.")),
+    getFolder: () => Promise.reject(makeHttpError(404, "Folder does not exist.")),
+    listTags: () => Promise.reject(new Error("should not call listTags")),
+    listTriggers: () => Promise.reject(new Error("should not call listTriggers")),
+    listVariables: () => Promise.reject(new Error("should not call listVariables")),
+  };
+
+  await assert.rejects(
+    fetchFolderEntities(api, "accounts/1/containers/2/workspaces/3/folders/999", "999"),
+    { message: "Not found or permission denied." }
+  );
+});
+
+Deno.test("fetchFolderEntities rethrows non-403/404 errors without calling getFolder", async () => {
+  const api: FolderEntitiesApi = {
+    entities: () => Promise.reject(makeHttpError(500, "Internal Server Error")),
+    getFolder: () => Promise.reject(new Error("should not call getFolder")),
+    listTags: () => Promise.reject(new Error("should not call listTags")),
+    listTriggers: () => Promise.reject(new Error("should not call listTriggers")),
+    listVariables: () => Promise.reject(new Error("should not call listVariables")),
+  };
+
+  await assert.rejects(
+    fetchFolderEntities(api, "accounts/1/containers/2/workspaces/3/folders/42", "42"),
+    { message: "Internal Server Error" }
+  );
+});

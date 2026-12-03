@@ -3,32 +3,107 @@
  */
 
 import { colors } from "@cliffy/ansi/colors";
+import { isVerbose, redactBodyText } from "./debug.ts";
+
+interface GaxiosLikeError {
+  message?: string;
+  status?: number;
+  code?: number | string;
+  errors?: Array<{ message: string }>;
+  config?: {
+    method?: string;
+    url?: string | URL;
+  };
+  response?: {
+    status?: number;
+    statusText?: string;
+    data?: unknown;
+  };
+}
+
+/**
+ * Extract HTTP status code from a Google API / gaxios error if present
+ */
+export function getHttpStatus(error: unknown): number | undefined {
+  if (!error || typeof error !== "object") {
+    return undefined;
+  }
+
+  const err = error as GaxiosLikeError;
+  if (typeof err.response?.status === "number") {
+    return err.response.status;
+  }
+  if (typeof err.status === "number") {
+    return err.status;
+  }
+  if (typeof err.code === "number") {
+    return err.code;
+  }
+  return undefined;
+}
 
 /**
  * Format an API error for display
  */
-export function formatApiError(error: unknown): string {
+export function formatApiError(error: unknown, options?: { verbose?: boolean }): string {
+  const verbose = options?.verbose ?? isVerbose();
+  let baseMessage: string;
+
   if (error instanceof Error) {
     // Check for Google API errors
-    const googleError = error as { errors?: Array<{ message: string }> };
-    if (googleError.errors && Array.isArray(googleError.errors)) {
-      return googleError.errors.map((e) => e.message).join("\n");
-    }
+    const googleError = error as GaxiosLikeError;
+    const responseData = googleError.response?.data as
+      | { error?: { message?: string } }
+      | undefined;
 
-    // Check for response body in error
-    const responseError = error as { response?: { data?: { error?: { message?: string } } } };
-    if (responseError.response?.data?.error?.message) {
-      return responseError.response.data.error.message;
+    if (googleError.errors && Array.isArray(googleError.errors) && googleError.errors.length > 0) {
+      baseMessage = googleError.errors.map((e) => e.message).join("\n");
+    } else if (responseData?.error?.message) {
+      baseMessage = responseData.error.message;
+    } else {
+      baseMessage = error.message;
     }
-
-    return error.message;
+  } else if (typeof error === "string") {
+    baseMessage = error;
+  } else {
+    baseMessage = String(error);
   }
 
-  if (typeof error === "string") {
-    return error;
+  if (!verbose || !error || typeof error !== "object") {
+    return baseMessage;
   }
 
-  return String(error);
+  const gaxiosErr = error as GaxiosLikeError;
+  const details: string[] = [];
+
+  const status = getHttpStatus(error);
+  const statusText = gaxiosErr.response?.statusText;
+  const method = gaxiosErr.config?.method?.toUpperCase();
+  const url = gaxiosErr.config?.url ? String(gaxiosErr.config.url) : undefined;
+
+  if (status !== undefined || url) {
+    const statusPart = status !== undefined
+      ? `HTTP ${status}${statusText ? ` ${statusText}` : ""}`
+      : "";
+    const reqPart = method || url ? [method, url].filter(Boolean).join(" ") : "";
+    const line = [statusPart, reqPart ? `(${reqPart})` : ""].filter(Boolean).join(" ");
+    if (line) {
+      details.push(line);
+    }
+  }
+
+  if (gaxiosErr.response?.data !== undefined) {
+    const serialized = typeof gaxiosErr.response.data === "string"
+      ? gaxiosErr.response.data
+      : JSON.stringify(gaxiosErr.response.data, null, 2);
+    details.push(`Response body:\n${redactBodyText(serialized)}`);
+  }
+
+  if (details.length === 0) {
+    return baseMessage;
+  }
+
+  return `${baseMessage}\n${details.join("\n")}`;
 }
 
 /**
