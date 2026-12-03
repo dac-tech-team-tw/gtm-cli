@@ -355,13 +355,20 @@ Deno.test("parseFolderEntitiesOutputFormat and extractOutputFormatArg validate f
   assert.equal(extractOutputFormatArg(["--output="], "table"), "");
   assert.equal(extractOutputFormatArg(["-o="], "table"), "");
   assert.equal(extractOutputFormatArg(["-o", ""], "table"), "");
+  assert.equal(extractOutputFormatArg(["-qo="], "table"), "");
+  assert.equal(extractOutputFormatArg(["-qo", ""], "table"), "");
+  assert.equal(extractOutputFormatArg(["-qvo", "json"], "json"), "json");
   assert.equal(extractOutputFormatArg(["--output", "json", "-o="], "json"), "");
   assert.throws(
     () => parseFolderEntitiesOutputFormat(extractOutputFormatArg(["--output="], "table")),
     /Invalid --output value/
   );
   assert.throws(
-    () => parseFolderEntitiesOutputFormat(extractOutputFormatArg(["-o", ""], "table")),
+    () => parseFolderEntitiesOutputFormat(extractOutputFormatArg(["-qo", ""], "table")),
+    /Invalid --output value/
+  );
+  assert.throws(
+    () => parseFolderEntitiesOutputFormat(extractOutputFormatArg(["-qo="], "table")),
     /Invalid --output value/
   );
 });
