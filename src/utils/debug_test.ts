@@ -237,6 +237,63 @@ Deno.test("createDebugFetch and formatApiError redact statusText and secrets def
   clearRedactedSecrets();
 });
 
+Deno.test("formatApiError scrubs quoted secrets after Basic prefix and tolerates lone UTF-16 surrogates", () => {
+  clearRedactedSecrets();
+  const quotedSecret = 'head"tail-secret-999';
+  const errWithQuoted = Object.assign(new Error(`Rejected Basic ${quotedSecret}`), {
+    status: 400,
+    response: {
+      status: 400,
+      statusText: "Bad Request",
+      data: {
+        error: {
+          code: 400,
+          message: `Rejected Basic ${quotedSecret}`,
+          details: [{ client_secret: quotedSecret }],
+        },
+      },
+    },
+  });
+
+  const verboseQuoted = formatApiError(errWithQuoted, { verbose: true });
+  clearRedactedSecrets();
+  const normalQuoted = formatApiError(errWithQuoted, { verbose: false });
+
+  for (const out of [verboseQuoted, normalQuoted]) {
+    assert.ok(!out.includes("tail-secret-999"));
+    assert.ok(!out.includes(quotedSecret));
+  }
+
+  clearRedactedSecrets();
+  const surrogateSecret = "bad\ud800surrogate-secret";
+  const errWithSurrogate = Object.assign(
+    new Error(`Invalid credential ${surrogateSecret}`),
+    {
+      status: 400,
+      response: {
+        status: 400,
+        statusText: "Bad Request",
+        data: {
+          error: {
+            code: 400,
+            message: `Invalid credential ${surrogateSecret}`,
+            details: [{ client_secret: surrogateSecret }],
+          },
+        },
+      },
+    }
+  );
+
+  const normalSurrogate = formatApiError(errWithSurrogate, { verbose: false });
+  const verboseSurrogate = formatApiError(errWithSurrogate, { verbose: true });
+
+  assert.ok(normalSurrogate.includes("Invalid credential <redacted>"));
+  assert.ok(!normalSurrogate.includes(surrogateSecret));
+  assert.ok(verboseSurrogate.includes("HTTP 400 Bad Request"));
+  assert.ok(!verboseSurrogate.includes(surrogateSecret));
+  clearRedactedSecrets();
+});
+
 Deno.test("isQuotaOrRateLimitError identifies 403 quota/rate-limit errors, Google RPC ErrorInfo, and 429 responses", () => {
   const rateLimit403 = Object.assign(new Error("Quota exceeded"), {
     status: 403,

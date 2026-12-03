@@ -168,28 +168,33 @@ export function redactUrl(rawUrl: string): string {
 export function redactFreeText(text: string): string {
   let result = text;
 
-  // Scrub Bearer / Basic credentials in free text
-  result = result.replace(/\b(Bearer|Basic)\s+[A-Za-z0-9\-._~+/]+=*/gi, "$1 <redacted>");
-
-  // Scrub sensitive query parameter values in embedded URLs
-  result = result.replace(
-    /([?&](?:access_token|refresh_token|id_token|token|key|api_key|apikey|client_secret)=)([^&\s"']+)/gi,
-    "$1<redacted>"
-  );
-
-  // Scrub any registered secrets (longest first to avoid partial overlaps)
+  // Scrub any registered secrets FIRST (longest first) so generic regexes
+  // cannot partially replace a prefix and leave the tail of a known secret exposed.
   if (registeredSecrets.size > 0) {
     const secrets = Array.from(registeredSecrets).sort((a, b) => b.length - a.length);
     for (const secret of secrets) {
       if (result.includes(secret)) {
         result = result.split(secret).join("<redacted>");
       }
-      const encoded = encodeURIComponent(secret);
-      if (encoded !== secret && result.includes(encoded)) {
-        result = result.split(encoded).join("<redacted>");
+      try {
+        const encoded = encodeURIComponent(secret);
+        if (encoded !== secret && result.includes(encoded)) {
+          result = result.split(encoded).join("<redacted>");
+        }
+      } catch {
+        // Ignore URIError for malformed UTF-16 lone surrogates; raw string was already scrubbed
       }
     }
   }
+
+  // Scrub remaining Bearer / Basic credentials in free text
+  result = result.replace(/\b(Bearer|Basic)\s+[A-Za-z0-9\-._~+/]+=*/gi, "$1 <redacted>");
+
+  // Scrub remaining sensitive query parameter values in embedded URLs
+  result = result.replace(
+    /([?&](?:access_token|refresh_token|id_token|token|key|api_key|apikey|client_secret)=)([^&\s"']+)/gi,
+    "$1<redacted>"
+  );
 
   return result;
 }
