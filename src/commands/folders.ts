@@ -7,9 +7,11 @@ import { getTagManagerClient, paginateAll, Folder } from "../api/mod.ts";
 import { getEffectiveValue } from "../config/store.ts";
 import { handleError, output, OutputFormat, success, requireOptions } from "../utils/mod.ts";
 import {
+  extractKindArgs,
   fetchFolderEntities,
   flattenFolderEntities,
   formatFolderEntitiesCompact,
+  parseFolderEntitiesOutputFormat,
   parseFolderEntityKinds,
 } from "../utils/folder-entities.ts";
 
@@ -237,9 +239,10 @@ export const foldersCommand = new Command()
   .option("-o, --output <format:string>", "Output format (json, table, compact)", {
     default: "table",
   })
-  .action(async (options) => {
+  .action(async function (options) {
     try {
-      const kinds = parseFolderEntityKinds(options.kind);
+      const format = parseFolderEntitiesOutputFormat(options.output);
+      const kinds = parseFolderEntityKinds(extractKindArgs(this.getRawArgs(), options.kind));
       const accountId = await getEffectiveValue(options.accountId, "defaultAccountId");
       const containerId = await getEffectiveValue(options.containerId, "defaultContainerId");
       const workspaceId = await getEffectiveValue(options.workspaceId, "defaultWorkspaceId");
@@ -276,7 +279,6 @@ export const foldersCommand = new Command()
         }
       );
 
-      const format = options.output as OutputFormat;
       if (format === "json") {
         output(entities, "json");
       } else {

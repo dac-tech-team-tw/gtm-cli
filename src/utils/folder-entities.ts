@@ -13,14 +13,16 @@ export const ALL_FOLDER_ENTITY_KINDS: readonly FolderEntityKind[] = [
   "variable",
 ];
 
-const KIND_ALIASES: Record<string, FolderEntityKind> = {
-  tag: "tag",
-  tags: "tag",
-  trigger: "trigger",
-  triggers: "trigger",
-  variable: "variable",
-  variables: "variable",
-};
+const KIND_ALIASES = new Map<string, FolderEntityKind>([
+  ["tag", "tag"],
+  ["tags", "tag"],
+  ["trigger", "trigger"],
+  ["triggers", "trigger"],
+  ["variable", "variable"],
+  ["variables", "variable"],
+]);
+
+const VALID_OUTPUT_FORMATS = new Set(["json", "table", "compact"]);
 
 export interface FolderEntitiesResult {
   tag: Tag[];
@@ -51,12 +53,58 @@ export interface FolderEntitiesApi {
 }
 
 /**
+ * Extract `--kind` values from raw CLI args so explicit empty values (`--kind ""`, `--kind=`)
+ * are preserved instead of being silently dropped by Cliffy's `{ collect: true }` string parser.
+ */
+export function extractKindArgs(
+  rawArgs: string[],
+  parsedKinds?: string[]
+): string[] | undefined {
+  const extracted: string[] = [];
+  let sawFlag = false;
+
+  for (let i = 0; i < rawArgs.length; i++) {
+    const arg = rawArgs[i];
+    if (arg === "--") {
+      break;
+    }
+    if (arg === "--kind") {
+      sawFlag = true;
+      extracted.push(rawArgs[i + 1] ?? "");
+      i++;
+    } else if (arg.startsWith("--kind=")) {
+      sawFlag = true;
+      extracted.push(arg.slice("--kind=".length));
+    }
+  }
+
+  return sawFlag ? extracted : parsedKinds;
+}
+
+/**
+ * Validate output format for `folders entities` before making API calls.
+ */
+export function parseFolderEntitiesOutputFormat(
+  format: string
+): "json" | "table" | "compact" {
+  if (!VALID_OUTPUT_FORMATS.has(format)) {
+    throw new Error(
+      `Invalid --output value: ${JSON.stringify(format)}. Valid values: json, table, compact`
+    );
+  }
+  return format as "json" | "table" | "compact";
+}
+
+/**
  * Parse repeatable / comma-separated `--kind` values (accepts singular or plural).
  * Defaults to all three kinds when omitted.
  */
 export function parseFolderEntityKinds(inputs?: string[]): Set<FolderEntityKind> {
-  if (!inputs || inputs.length === 0) {
+  if (inputs === undefined) {
     return new Set(ALL_FOLDER_ENTITY_KINDS);
+  }
+  if (inputs.length === 0) {
+    throw new Error('Invalid --kind value: "". Valid values: tag, trigger, variable');
   }
 
   const kinds = new Set<FolderEntityKind>();
@@ -69,7 +117,7 @@ export function parseFolderEntityKinds(inputs?: string[]): Set<FolderEntityKind>
           `Invalid --kind value: ${JSON.stringify(rawInput)}. Valid values: tag, trigger, variable`
         );
       }
-      const mapped = KIND_ALIASES[normalized];
+      const mapped = KIND_ALIASES.get(normalized);
       if (!mapped) {
         throw new Error(
           `Invalid --kind value: ${JSON.stringify(part.trim())}. Valid values: tag, trigger, variable`

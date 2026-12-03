@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import {
+  extractKindArgs,
   fetchFolderEntities,
   flattenFolderEntities,
   formatFolderEntitiesCompact,
+  parseFolderEntitiesOutputFormat,
   parseFolderEntityKinds,
   type FolderEntitiesApi,
 } from "./folder-entities.ts";
@@ -294,7 +296,7 @@ Deno.test("fetchFolderEntities detects repeated nextPageToken in both main and f
   );
 });
 
-Deno.test("parseFolderEntityKinds supports defaults, singular/plural, comma-separated, and rejects invalid values", () => {
+Deno.test("parseFolderEntityKinds supports defaults, singular/plural, comma-separated, and rejects invalid or prototype values", () => {
   assert.deepEqual(
     Array.from(parseFolderEntityKinds(undefined)),
     ["tag", "trigger", "variable"]
@@ -305,9 +307,47 @@ Deno.test("parseFolderEntityKinds supports defaults, singular/plural, comma-sepa
   );
   assert.deepEqual(Array.from(parseFolderEntityKinds(["tag"])), ["tag"]);
 
+  assert.throws(() => parseFolderEntityKinds([]), /Invalid --kind value/);
   assert.throws(() => parseFolderEntityKinds([""]), /Invalid --kind value/);
   assert.throws(() => parseFolderEntityKinds(["tag,"]), /Invalid --kind value/);
   assert.throws(() => parseFolderEntityKinds(["folder"]), /Invalid --kind value/);
+  assert.throws(() => parseFolderEntityKinds(["constructor"]), /Invalid --kind value/);
+  assert.throws(() => parseFolderEntityKinds(["__proto__"]), /Invalid --kind value/);
+  assert.throws(() => parseFolderEntityKinds(["toString"]), /Invalid --kind value/);
+});
+
+Deno.test("extractKindArgs preserves explicit empty --kind values and rejects them via parseFolderEntityKinds", () => {
+  assert.equal(extractKindArgs(["--folder-id", "42"], undefined), undefined);
+  assert.deepEqual(extractKindArgs(["--folder-id", "42", "--kind="], undefined), [""]);
+  assert.deepEqual(extractKindArgs(["--folder-id", "42", "--kind", ""], undefined), [""]);
+  assert.deepEqual(
+    extractKindArgs(["--folder-id", "42", "--kind", "tag", "--kind", ""], ["tag"]),
+    ["tag", ""]
+  );
+  assert.deepEqual(
+    extractKindArgs(["--kind", "tags,variables", "--kind=trigger"], ["tags,variables", "trigger"]),
+    ["tags,variables", "trigger"]
+  );
+
+  assert.throws(
+    () => parseFolderEntityKinds(extractKindArgs(["--kind="], undefined)),
+    /Invalid --kind value/
+  );
+  assert.throws(
+    () => parseFolderEntityKinds(extractKindArgs(["--kind", ""], undefined)),
+    /Invalid --kind value/
+  );
+  assert.throws(
+    () => parseFolderEntityKinds(extractKindArgs(["--kind", "tag", "--kind", ""], ["tag"])),
+    /Invalid --kind value/
+  );
+});
+
+Deno.test("parseFolderEntitiesOutputFormat validates allowed formats", () => {
+  assert.equal(parseFolderEntitiesOutputFormat("table"), "table");
+  assert.equal(parseFolderEntitiesOutputFormat("json"), "json");
+  assert.equal(parseFolderEntitiesOutputFormat("compact"), "compact");
+  assert.throws(() => parseFolderEntitiesOutputFormat("jsno"), /Invalid --output value/);
 });
 
 Deno.test("flattenFolderEntities and formatFolderEntitiesCompact produce summary rows in entity order", () => {
