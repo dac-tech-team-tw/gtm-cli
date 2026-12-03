@@ -8,3 +8,4 @@ export * from "./pagination.ts";
 export * from "./banner.ts";
 export * from "./update-checker.ts";
 export * from "./install-method.ts";
+export * from "./debug.ts";

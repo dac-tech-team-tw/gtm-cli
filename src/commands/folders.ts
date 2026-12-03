@@ -6,6 +6,15 @@ import { Command } from "@cliffy/command";
 import { getTagManagerClient, paginateAll, Folder } from "../api/mod.ts";
 import { getEffectiveValue } from "../config/store.ts";
 import { handleError, output, OutputFormat, success, requireOptions } from "../utils/mod.ts";
+import {
+  extractKindArgs,
+  extractOutputFormatArg,
+  fetchFolderEntities,
+  flattenFolderEntities,
+  formatFolderEntitiesCompact,
+  parseFolderEntitiesOutputFormat,
+  parseFolderEntityKinds,
+} from "../utils/folder-entities.ts";
 
 export const foldersCommand = new Command()
   .name("folders")
@@ -223,22 +232,74 @@ export const foldersCommand = new Command()
   .option("-c, --container-id <id:string>", "GTM Container ID")
   .option("-w, --workspace-id <id:string>", "GTM Workspace ID")
   .option("--folder-id <id:string>", "GTM Folder ID", { required: true })
+  .option(
+    "--kind <kind:string>",
+    "Filter entity kinds (tag, trigger, variable; repeatable or comma-separated)",
+    { collect: true }
+  )
   .option("-o, --output <format:string>", "Output format (json, table, compact)", {
-    default: "json",
+    default: "table",
   })
-  .action(async (options) => {
+  .action(async function (options) {
     try {
+      const rawArgs = this.getRawArgs();
+      const format = parseFolderEntitiesOutputFormat(
+        extractOutputFormatArg(rawArgs, options.output)
+      );
+      const kinds = parseFolderEntityKinds(extractKindArgs(rawArgs, options.kind));
       const accountId = await getEffectiveValue(options.accountId, "defaultAccountId");
       const containerId = await getEffectiveValue(options.containerId, "defaultContainerId");
       const workspaceId = await getEffectiveValue(options.workspaceId, "defaultWorkspaceId");
       requireOptions({ accountId, containerId, workspaceId }, ["accountId", "containerId", "workspaceId"]);
 
       const tagmanager = await getTagManagerClient();
-      const response = await tagmanager.accounts.containers.workspaces.folders.entities({
-        path: `accounts/${accountId}/containers/${containerId}/workspaces/${workspaceId}/folders/${options.folderId}`,
-      });
+      const parent = `accounts/${accountId}/containers/${containerId}/workspaces/${workspaceId}`;
+      const folderPath = `${parent}/folders/${options.folderId}`;
 
-      output(response.data, options.output as OutputFormat);
+      const entities = await fetchFolderEntities(
+        {
+          entities: (params) =>
+            tagmanager.accounts.containers.workspaces.folders.entities(params),
+          getFolder: (params) =>
+            tagmanager.accounts.containers.workspaces.folders.get(params),
+          listTags: (pageToken) =>
+            tagmanager.accounts.containers.workspaces.tags.list({ parent, pageToken }),
+          listTriggers: (pageToken) =>
+            tagmanager.accounts.containers.workspaces.triggers.list({ parent, pageToken }),
+          listVariables: (pageToken) =>
+            tagmanager.accounts.containers.workspaces.variables.list({ parent, pageToken }),
+        },
+        folderPath,
+        options.folderId,
+        {
+          kinds,
+          onFallback: (status) => {
+            if (!(options as { quiet?: boolean }).quiet) {
+              console.error(
+                `Warning: folders.entities returned HTTP ${status}; falling back to listing workspace resources filtered by folderId ${options.folderId}.`
+              );
+            }
+          },
+        }
+      );
+
+      if (format === "json") {
+        output(entities, "json");
+      } else {
+        const rows = flattenFolderEntities(entities, kinds);
+        if (format === "compact") {
+          for (const line of formatFolderEntitiesCompact(rows)) {
+            console.log(line);
+          }
+        } else if (rows.length === 0) {
+          console.log("No results found.");
+        } else {
+          output(rows, "table", {
+            columns: ["entity", "id", "name", "type", "fingerprint"],
+            headers: ["Entity", "ID", "Name", "Type", "Fingerprint"],
+          });
+        }
+      }
     } catch (err) {
       handleError(err);
     }
