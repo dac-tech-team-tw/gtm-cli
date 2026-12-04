@@ -215,14 +215,29 @@ export class NotFoundError extends Error {
 }
 
 /**
+ * Extract explicit HTTP status code from a response/gaxios error (ignores arbitrary `error.code`).
+ */
+export function getExplicitHttpStatus(error: unknown): number | undefined {
+  if (!error || typeof error !== "object") {
+    return undefined;
+  }
+
+  const err = error as GaxiosLikeError;
+  if (typeof err.response?.status === "number") {
+    return err.response.status;
+  }
+  if (typeof err.status === "number") {
+    return err.status;
+  }
+  return undefined;
+}
+
+/**
  * Determine the CLI exit code for an error.
- * Returns 2 for NotFoundError or HTTP 404 responses, and 1 for all other errors.
+ * Returns 2 exclusively for NotFoundError, and 1 for all other errors.
  */
 export function getExitCode(error: unknown): number {
   if (error instanceof NotFoundError) {
-    return EXIT_CODE_NOT_FOUND;
-  }
-  if (getHttpStatus(error) === 404) {
     return EXIT_CODE_NOT_FOUND;
   }
   return EXIT_CODE_ERROR;

@@ -4,9 +4,11 @@ import {
   EXIT_CODE_ERROR,
   EXIT_CODE_NOT_FOUND,
   getExitCode,
+  getExplicitHttpStatus,
   NotFoundError,
 } from "./errors.ts";
 import {
+  fetchResourceForGet,
   findResourceByName,
   parseGetCommandArgs,
   type GetCommandSpec,
@@ -24,10 +26,19 @@ const TRIGGER_SPEC: GetCommandSpec = {
   resourceLabel: "Trigger",
 };
 
-Deno.test("getExitCode returns 2 for NotFoundError and HTTP 404, and 1 for all other errors", () => {
+Deno.test("getExitCode returns 2 exclusively for NotFoundError and ignores arbitrary code: 404", () => {
   assert.equal(getExitCode(new NotFoundError('Tag not found: "Missing"')), EXIT_CODE_NOT_FOUND);
-  assert.equal(getExitCode({ status: 404 }), EXIT_CODE_NOT_FOUND);
-  assert.equal(getExitCode({ response: { status: 404 } }), EXIT_CODE_NOT_FOUND);
+
+  // Non-HTTP errors with numeric code 404 or mismatched response.status must exit with 1
+  const codeOnly404 = Object.assign(new Error("domain failure"), { code: 404 });
+  const status500Code404 = Object.assign(new Error("server failure"), {
+    code: 404,
+    response: { status: 500 },
+  });
+  assert.equal(getExplicitHttpStatus(codeOnly404), undefined);
+  assert.equal(getExplicitHttpStatus(status500Code404), 500);
+  assert.equal(getExitCode(codeOnly404), EXIT_CODE_ERROR);
+  assert.equal(getExitCode(status500Code404), EXIT_CODE_ERROR);
 
   assert.equal(getExitCode({ status: 403 }), EXIT_CODE_ERROR);
   assert.equal(getExitCode({ status: 500 }), EXIT_CODE_ERROR);
@@ -210,4 +221,96 @@ Deno.test("Cliffy integration: tags get validates --tag-id / --name / -o through
   );
   await assert.rejects(runThroughCliffy(["--name="]), /Invalid --name value/);
   await assert.rejects(runThroughCliffy(["-o=", "--name", "X"]), /Invalid --output value/);
+});
+
+Deno.test("fetchResourceForGet handles ID HTTP 404 vs non-HTTP code: 404, multi-page lookup, duplicates, and page failures", async () => {
+  // By ID: explicit HTTP 404 -> NotFoundError (exit 2)
+  await assert.rejects(
+    fetchResourceForGet({ format: "json", by: "id", id: "999" }, TAG_SPEC, {
+      getById: () =>
+        Promise.reject(
+          Object.assign(new Error("Not found"), { response: { status: 404 } })
+        ),
+      listPage: () => Promise.reject(new Error("should not call listPage")),
+    }),
+    (err: unknown) => err instanceof NotFoundError && getExitCode(err) === EXIT_CODE_NOT_FOUND
+  );
+
+  // By ID: numeric code: 404 without HTTP status -> NOT NotFoundError (exit 1)
+  await assert.rejects(
+    fetchResourceForGet({ format: "json", by: "id", id: "999" }, TAG_SPEC, {
+      getById: () =>
+        Promise.reject(Object.assign(new Error("domain failure"), { code: 404 })),
+      listPage: () => Promise.reject(new Error("should not call listPage")),
+    }),
+    (err: unknown) => !(err instanceof NotFoundError) && getExitCode(err) === EXIT_CODE_ERROR
+  );
+
+  // By ID: response.status: 500 + code: 404 -> exit 1
+  await assert.rejects(
+    fetchResourceForGet({ format: "json", by: "id", id: "999" }, TAG_SPEC, {
+      getById: () =>
+        Promise.reject(
+          Object.assign(new Error("server error"), { code: 404, response: { status: 500 } })
+        ),
+      listPage: () => Promise.reject(new Error("should not call listPage")),
+    }),
+    (err: unknown) => !(err instanceof NotFoundError) && getExitCode(err) === EXIT_CODE_ERROR
+  );
+
+  // By name: hits on page 2
+  const page2Hit = await fetchResourceForGet(
+    { format: "json", by: "name", name: "Target Tag" },
+    TAG_SPEC,
+    {
+      getById: () => Promise.reject(new Error("should not call getById")),
+      listPage: (token) =>
+        Promise.resolve(
+          !token
+            ? { items: [{ tagId: "1", name: "Other" }], nextPageToken: "p2" }
+            : { items: [{ tagId: "2", name: "Target Tag" }] }
+        ),
+    }
+  );
+  assert.equal((page2Hit as { tagId: string }).tagId, "2");
+
+  // By name: cross-page duplicate name -> exit 1
+  await assert.rejects(
+    fetchResourceForGet({ format: "json", by: "name", name: "Dup" }, TAG_SPEC, {
+      getById: () => Promise.reject(new Error("should not call getById")),
+      listPage: (token) =>
+        Promise.resolve(
+          !token
+            ? { items: [{ tagId: "1", name: "Dup" }], nextPageToken: "p2" }
+            : { items: [{ tagId: "2", name: "Dup" }] }
+        ),
+    }),
+    (err: unknown) => !(err instanceof NotFoundError) && getExitCode(err) === EXIT_CODE_ERROR
+  );
+
+  // By name: all pages complete with miss -> NotFoundError (exit 2)
+  await assert.rejects(
+    fetchResourceForGet({ format: "json", by: "name", name: "Ghost" }, TAG_SPEC, {
+      getById: () => Promise.reject(new Error("should not call getById")),
+      listPage: (token) =>
+        Promise.resolve(
+          !token
+            ? { items: [{ tagId: "1", name: "A" }], nextPageToken: "p2" }
+            : { items: [{ tagId: "2", name: "B" }] }
+        ),
+    }),
+    (err: unknown) => err instanceof NotFoundError && getExitCode(err) === EXIT_CODE_NOT_FOUND
+  );
+
+  // By name: HTTP 404 on page 2 -> exit 1 (workspace/pagination error, NOT resource NotFound)
+  await assert.rejects(
+    fetchResourceForGet({ format: "json", by: "name", name: "Ghost" }, TAG_SPEC, {
+      getById: () => Promise.reject(new Error("should not call getById")),
+      listPage: (token) =>
+        !token
+          ? Promise.resolve({ items: [{ tagId: "1", name: "A" }], nextPageToken: "p2" })
+          : Promise.reject(Object.assign(new Error("Workspace gone"), { response: { status: 404 } })),
+    }),
+    (err: unknown) => !(err instanceof NotFoundError) && getExitCode(err) === EXIT_CODE_ERROR
+  );
 });

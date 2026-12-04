@@ -12,7 +12,7 @@ import {
   parseListCommandArgs,
 } from "../utils/filter.ts";
 import {
-  findResourceByName,
+  fetchResourceForGet,
   parseGetCommandArgs,
 } from "../utils/resource-lookup.ts";
 
@@ -125,23 +125,25 @@ export const tagsCommand = new Command()
       const tagmanager = await getTagManagerClient();
       const parent = `accounts/${accountId}/containers/${containerId}/workspaces/${workspaceId}`;
 
-      if (target.by === "id") {
-        const response = await tagmanager.accounts.containers.workspaces.tags.get({
-          path: `${parent}/tags/${target.id}`,
-        });
-        output(response.data, target.format);
-      } else {
-        const allTags = await paginateAll<Tag>(
-          (pageToken) =>
-            tagmanager.accounts.containers.workspaces.tags.list({
-              parent,
-              pageToken,
-            }),
-          "tag"
-        );
-        const tag = findResourceByName(allTags, target.name, spec);
-        output(tag, target.format);
-      }
+      const tag = await fetchResourceForGet<Tag>(target, spec, {
+        getById: async (id) => {
+          const response = await tagmanager.accounts.containers.workspaces.tags.get({
+            path: `${parent}/tags/${id}`,
+          });
+          return response.data;
+        },
+        listPage: async (pageToken) => {
+          const response = await tagmanager.accounts.containers.workspaces.tags.list({
+            parent,
+            pageToken,
+          });
+          return {
+            items: response.data.tag,
+            nextPageToken: response.data.nextPageToken,
+          };
+        },
+      });
+      output(tag, target.format);
     } catch (err) {
       handleError(err);
     }

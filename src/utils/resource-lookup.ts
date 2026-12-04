@@ -4,7 +4,7 @@
  */
 
 import type { OutputFormat } from "./output.ts";
-import { NotFoundError } from "./errors.ts";
+import { formatApiError, getExplicitHttpStatus, NotFoundError } from "./errors.ts";
 import { scanRawCliArgs } from "./filter.ts";
 
 export interface GetCommandSpec {
@@ -151,4 +151,64 @@ export function findResourceByName<T extends { name?: string | null }>(
     );
   }
   return matches[0];
+}
+
+/**
+ * Fetch a single workspace resource by ID or by exact name (paginating all pages).
+ *
+ * - By ID: converts explicit HTTP 404 responses into `NotFoundError` (exit code 2),
+ *   preserving response/config metadata for `--verbose` diagnostics.
+ * - By name: paginates all list pages and looks up exact match; throws `NotFoundError`
+ *   only when all pages complete with zero matches (errors during pagination exit with 1).
+ */
+export async function fetchResourceForGet<T extends { name?: string | null }>(
+  target: ResolvedGetTarget,
+  spec: Pick<GetCommandSpec, "idFlagName" | "resourceLabel">,
+  handlers: {
+    getById: (id: string) => Promise<T>;
+    listPage: (pageToken?: string) => Promise<{ items?: T[]; nextPageToken?: string | null }>;
+  }
+): Promise<T> {
+  if (target.by === "id") {
+    try {
+      return await handlers.getById(target.id);
+    } catch (err) {
+      if (getExplicitHttpStatus(err) === 404) {
+        const notFound = new NotFoundError(formatApiError(err, { verbose: false }));
+        if (err && typeof err === "object") {
+          const src = err as { status?: number; config?: unknown; response?: unknown };
+          Object.assign(notFound, {
+            status: src.status,
+            config: src.config,
+            response: src.response,
+          });
+        }
+        throw notFound;
+      }
+      throw err;
+    }
+  }
+
+  const allItems: T[] = [];
+  const seenTokens = new Set<string>();
+  let pageToken: string | undefined;
+
+  do {
+    const page = await handlers.listPage(pageToken);
+    if (page.items) {
+      allItems.push(...page.items);
+    }
+    const nextToken = page.nextPageToken || undefined;
+    if (nextToken) {
+      if (seenTokens.has(nextToken)) {
+        throw new Error(
+          `Pagination loop detected while listing ${spec.resourceLabel.toLowerCase()}s: repeated nextPageToken`
+        );
+      }
+      seenTokens.add(nextToken);
+    }
+    pageToken = nextToken;
+  } while (pageToken);
+
+  return findResourceByName(allItems, target.name, spec);
 }

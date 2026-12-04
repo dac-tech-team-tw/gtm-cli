@@ -32,7 +32,7 @@ import {
   upgradeCommand,
   agentCommand,
 } from "./commands/mod.ts";
-import { printBanner, checkForUpdate, getUpgradeCommand, setVerbose } from "./utils/mod.ts";
+import { printBanner, checkForUpdate, getUpgradeCommand, setVerbose, handleError } from "./utils/mod.ts";
 
 // ANSI colors
 const YELLOW = "\x1b[33m";
@@ -66,6 +66,7 @@ const main = new Command()
   .name(APP_NAME)
   .version(APP_VERSION)
   .description(APP_DESCRIPTION)
+  .noExit()
   .meta("Maintainer", "dac-tech-team-tw")
   .meta("License", "MIT")
   .example("Login to GTM", "gtm auth login")
@@ -148,7 +149,13 @@ if (import.meta.main) {
   const quietFlag = Deno.args.includes("-q") || Deno.args.includes("--quiet");
   const isUpgradeCommand = Deno.args.includes("upgrade");
 
-  await main.parse(Deno.args);
+  try {
+    await main.parse(Deno.args);
+  } catch (err) {
+    // Normalize Cliffy ValidationError (which otherwise exits with code 2) to exit code 1
+    // so exit code 2 is reserved exclusively for NotFoundError.
+    handleError(err);
+  }
 
   // Show update hint after command completes (unless it's the upgrade command itself)
   if (!isUpgradeCommand) {
