@@ -11,6 +11,10 @@ import {
   fetchFilteredResources,
   parseListCommandArgs,
 } from "../utils/filter.ts";
+import {
+  fetchResourceForGet,
+  parseGetCommandArgs,
+} from "../utils/resource-lookup.ts";
 
 export const variablesCommand = new Command()
   .name("variables")
@@ -95,27 +99,51 @@ export const variablesCommand = new Command()
   })
   // Get variable
   .command("get")
-  .description("Get details for a specific variable")
+  .description("Get details for a specific variable by ID or exact name")
   .option("-a, --account-id <id:string>", "GTM Account ID")
   .option("-c, --container-id <id:string>", "GTM Container ID")
   .option("-w, --workspace-id <id:string>", "GTM Workspace ID")
-  .option("--variable-id <id:string>", "GTM Variable ID", { required: true })
+  .option("--variable-id <id:string>", "GTM Variable ID (mutually exclusive with --name)")
+  .option("-n, --name <name:string>", "GTM Variable name, exact match (mutually exclusive with --variable-id)")
   .option("-o, --output <format:string>", "Output format (json, table, compact)", {
     default: "table",
   })
-  .action(async (options) => {
+  .action(async function (options) {
     try {
+      const spec = { idFlagName: "variable-id", resourceLabel: "Variable" };
+      const target = parseGetCommandArgs(
+        this.getRawArgs(),
+        { output: options.output, id: options.variableId, name: options.name },
+        spec
+      );
+
       const accountId = await getEffectiveValue(options.accountId, "defaultAccountId");
       const containerId = await getEffectiveValue(options.containerId, "defaultContainerId");
       const workspaceId = await getEffectiveValue(options.workspaceId, "defaultWorkspaceId");
       requireOptions({ accountId, containerId, workspaceId }, ["accountId", "containerId", "workspaceId"]);
 
       const tagmanager = await getTagManagerClient();
-      const response = await tagmanager.accounts.containers.workspaces.variables.get({
-        path: `accounts/${accountId}/containers/${containerId}/workspaces/${workspaceId}/variables/${options.variableId}`,
-      });
+      const parent = `accounts/${accountId}/containers/${containerId}/workspaces/${workspaceId}`;
 
-      output(response.data, options.output as OutputFormat);
+      const variable = await fetchResourceForGet<Variable>(target, spec, {
+        getById: async (id) => {
+          const response = await tagmanager.accounts.containers.workspaces.variables.get({
+            path: `${parent}/variables/${id}`,
+          });
+          return response.data;
+        },
+        listPage: async (pageToken) => {
+          const response = await tagmanager.accounts.containers.workspaces.variables.list({
+            parent,
+            pageToken,
+          });
+          return {
+            items: response.data.variable,
+            nextPageToken: response.data.nextPageToken,
+          };
+        },
+      });
+      output(variable, target.format);
     } catch (err) {
       handleError(err);
     }

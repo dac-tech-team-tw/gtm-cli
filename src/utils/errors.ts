@@ -199,13 +199,57 @@ export function formatApiError(error: unknown, options?: { verbose?: boolean }):
   return `${baseMessage}\n${details.join("\n")}`;
 }
 
+export const EXIT_CODE_ERROR = 1;
+export const EXIT_CODE_NOT_FOUND = 2;
+
+/**
+ * Error indicating a requested GTM resource was not found (exits with code 2).
+ */
+export class NotFoundError extends Error {
+  readonly exitCode = EXIT_CODE_NOT_FOUND;
+
+  constructor(message: string) {
+    super(message);
+    this.name = "NotFoundError";
+  }
+}
+
+/**
+ * Extract explicit HTTP status code from a response/gaxios error (ignores arbitrary `error.code`).
+ */
+export function getExplicitHttpStatus(error: unknown): number | undefined {
+  if (!error || typeof error !== "object") {
+    return undefined;
+  }
+
+  const err = error as GaxiosLikeError;
+  if (typeof err.response?.status === "number") {
+    return err.response.status;
+  }
+  if (typeof err.status === "number") {
+    return err.status;
+  }
+  return undefined;
+}
+
+/**
+ * Determine the CLI exit code for an error.
+ * Returns 2 exclusively for NotFoundError, and 1 for all other errors.
+ */
+export function getExitCode(error: unknown): number {
+  if (error instanceof NotFoundError) {
+    return EXIT_CODE_NOT_FOUND;
+  }
+  return EXIT_CODE_ERROR;
+}
+
 /**
  * Handle command errors consistently
  */
 export function handleError(error: unknown): never {
   const message = formatApiError(error);
   console.error(colors.red("Error:"), message);
-  Deno.exit(1);
+  Deno.exit(getExitCode(error));
 }
 
 /**

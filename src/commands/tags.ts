@@ -11,6 +11,10 @@ import {
   fetchFilteredResources,
   parseListCommandArgs,
 } from "../utils/filter.ts";
+import {
+  fetchResourceForGet,
+  parseGetCommandArgs,
+} from "../utils/resource-lookup.ts";
 
 export const tagsCommand = new Command()
   .name("tags")
@@ -95,27 +99,51 @@ export const tagsCommand = new Command()
   })
   // Get tag
   .command("get")
-  .description("Get details for a specific tag")
+  .description("Get details for a specific tag by ID or exact name")
   .option("-a, --account-id <id:string>", "GTM Account ID")
   .option("-c, --container-id <id:string>", "GTM Container ID")
   .option("-w, --workspace-id <id:string>", "GTM Workspace ID")
-  .option("-t, --tag-id <id:string>", "GTM Tag ID", { required: true })
+  .option("-t, --tag-id <id:string>", "GTM Tag ID (mutually exclusive with --name)")
+  .option("-n, --name <name:string>", "GTM Tag name, exact match (mutually exclusive with --tag-id)")
   .option("-o, --output <format:string>", "Output format (json, table, compact)", {
     default: "table",
   })
-  .action(async (options) => {
+  .action(async function (options) {
     try {
+      const spec = { idFlagName: "tag-id", idShortFlag: "t", resourceLabel: "Tag" };
+      const target = parseGetCommandArgs(
+        this.getRawArgs(),
+        { output: options.output, id: options.tagId, name: options.name },
+        spec
+      );
+
       const accountId = await getEffectiveValue(options.accountId, "defaultAccountId");
       const containerId = await getEffectiveValue(options.containerId, "defaultContainerId");
       const workspaceId = await getEffectiveValue(options.workspaceId, "defaultWorkspaceId");
       requireOptions({ accountId, containerId, workspaceId }, ["accountId", "containerId", "workspaceId"]);
 
       const tagmanager = await getTagManagerClient();
-      const response = await tagmanager.accounts.containers.workspaces.tags.get({
-        path: `accounts/${accountId}/containers/${containerId}/workspaces/${workspaceId}/tags/${options.tagId}`,
-      });
+      const parent = `accounts/${accountId}/containers/${containerId}/workspaces/${workspaceId}`;
 
-      output(response.data, options.output as OutputFormat);
+      const tag = await fetchResourceForGet<Tag>(target, spec, {
+        getById: async (id) => {
+          const response = await tagmanager.accounts.containers.workspaces.tags.get({
+            path: `${parent}/tags/${id}`,
+          });
+          return response.data;
+        },
+        listPage: async (pageToken) => {
+          const response = await tagmanager.accounts.containers.workspaces.tags.list({
+            parent,
+            pageToken,
+          });
+          return {
+            items: response.data.tag,
+            nextPageToken: response.data.nextPageToken,
+          };
+        },
+      });
+      output(tag, target.format);
     } catch (err) {
       handleError(err);
     }
