@@ -39,6 +39,7 @@ import {
   setVerbose,
   handleError,
   assertWritableCommand,
+  needsReadOnlyEnforcement,
   resolveCommandPathFromArgs,
   resolveReadOnlyState,
   setReadOnlyState,
@@ -101,6 +102,15 @@ const main = new Command()
   .globalOption("--read-only", "Block all mutating GTM API operations")
   .globalOption("--no-color", "Disable colored output")
   .globalAction(async function (options) {
+    const commandPath = resolveCommandPathFromArgs(
+      this as unknown as CommandTreeNode,
+      this.getRawArgs()
+    );
+
+    if (!needsReadOnlyEnforcement(commandPath)) {
+      return;
+    }
+
     const config = await loadConfig();
     const state = resolveReadOnlyState({
       cliFlag: options.readOnly === true,
@@ -108,11 +118,6 @@ const main = new Command()
       configValue: config.readOnly,
     });
     setReadOnlyState(state);
-
-    const commandPath = resolveCommandPathFromArgs(
-      this as unknown as CommandTreeNode,
-      this.getRawArgs()
-    );
     assertWritableCommand(commandPath, state);
   })
   // Default action shows banner and help

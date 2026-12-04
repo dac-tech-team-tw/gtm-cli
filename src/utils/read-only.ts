@@ -54,16 +54,14 @@ export function getReadOnlyState(): ReadOnlyState {
 }
 
 /**
- * Parse a boolean string value strictly (`true`/`false` for config, `1`/`0`/`true`/`false` for env).
+ * Parse `GTM_READ_ONLY` strictly (`1`/`0`/`true`/`false`).
+ * Only `undefined` means unset; empty or whitespace-only values fail closed.
  */
 export function parseReadOnlyEnv(raw: string | undefined): boolean | undefined {
   if (raw === undefined) {
     return undefined;
   }
   const normalized = raw.trim().toLowerCase();
-  if (!normalized) {
-    return undefined;
-  }
   if (normalized === "1" || normalized === "true") {
     return true;
   }
@@ -71,7 +69,7 @@ export function parseReadOnlyEnv(raw: string | undefined): boolean | undefined {
     return false;
   }
   throw new Error(
-    `Invalid GTM_READ_ONLY value: ${JSON.stringify(raw)}. Expected 1, 0, true, or false.`
+    `Invalid GTM_READ_ONLY value: ${JSON.stringify(raw)}. Expected 1, 0, true, or false.`,
   );
 }
 
@@ -87,13 +85,14 @@ export function parseReadOnlyConfigValue(raw: string): boolean {
 
 /**
  * Resolve effective read-only state with precedence: CLI flag > GTM_READ_ONLY env > config.readOnly.
+ * Fails closed on invalid `GTM_READ_ONLY` or non-boolean `config.readOnly` when config is effective.
  */
 export function resolveReadOnlyState(params: {
   cliFlag?: boolean;
   envValue?: string;
-  configValue?: boolean;
+  configValue?: unknown;
 }): ReadOnlyState {
-  // Always validate GTM_READ_ONLY if set, so typos fail fast instead of being silently ignored
+  // Always validate GTM_READ_ONLY if present (even empty string) so typos fail fast
   const parsedEnv = parseReadOnlyEnv(params.envValue);
 
   if (params.cliFlag === true) {
@@ -102,10 +101,36 @@ export function resolveReadOnlyState(params: {
   if (parsedEnv !== undefined) {
     return { enabled: parsedEnv, source: "env" };
   }
-  if (params.configValue === true) {
-    return { enabled: true, source: "config" };
+  if (params.configValue !== undefined) {
+    if (typeof params.configValue !== "boolean") {
+      throw new Error(
+        `Invalid config value for "readOnly": expected boolean (true or false), got ${
+          JSON.stringify(params.configValue)
+        }. Run "gtm config set readOnly true|false" to fix.`,
+      );
+    }
+    if (params.configValue) {
+      return { enabled: true, source: "config" };
+    }
   }
   return { enabled: false, source: "default" };
+}
+
+/**
+ * Determine whether a command path interacts with GTM API and therefore should
+ * load/enforce read-only state. Purely local CLI commands (`auth`, `upgrade`, `agent`,
+ * `config get/set/unset`, bare root help) are skipped so broken GTM config or env
+ * never prevents checking auth status, logging out, or fixing config.
+ */
+export function needsReadOnlyEnforcement(commandPath: string[]): boolean {
+  if (commandPath.length === 0) {
+    return false;
+  }
+  const [group, subcommand] = commandPath;
+  if (group === "config") {
+    return subcommand === "setup";
+  }
+  return !LOCAL_CLI_COMMANDS.has(group);
 }
 
 /**
@@ -131,7 +156,9 @@ export interface CommandTreeNode {
   getName(): string;
   getAliases(): string[];
   getOptions(): Array<{ name: string; aliases?: string[]; flags?: string[]; args?: unknown[] }>;
-  getGlobalOptions(): Array<{ name: string; aliases?: string[]; flags?: string[]; args?: unknown[] }>;
+  getGlobalOptions(): Array<
+    { name: string; aliases?: string[]; flags?: string[]; args?: unknown[] }
+  >;
 }
 
 function collectValueFlags(node: CommandTreeNode): { long: Set<string>; short: Set<string> } {
@@ -158,7 +185,7 @@ function collectValueFlags(node: CommandTreeNode): { long: Set<string>; short: S
 
 export function resolveCommandPathFromArgs(
   root: CommandTreeNode,
-  rawArgs: string[]
+  rawArgs: string[],
 ): string[] {
   const path: string[] = [];
   let current: CommandTreeNode = root;
@@ -231,7 +258,9 @@ export function assertWritableCommand(commandPath: string[], state: ReadOnlyStat
   }
   if (isMutatingCommandPath(commandPath)) {
     throw new ReadOnlyError(
-      `Read-only mode is active (${formatSourceLabel(state.source)}): "${commandPath.join(" ")}" is blocked.`
+      `Read-only mode is active (${formatSourceLabel(state.source)}): "${
+        commandPath.join(" ")
+      }" is blocked.`,
     );
   }
 }
@@ -261,7 +290,7 @@ export function isReadOnlyHttpRequestAllowed(method: string, rawUrl: string): bo
  */
 export function createReadOnlyFetch(
   baseFetch: typeof fetch = fetch,
-  getState: () => ReadOnlyState = getReadOnlyState
+  getState: () => ReadOnlyState = getReadOnlyState,
 ): typeof fetch {
   return (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
     const state = getState();
@@ -274,9 +303,16 @@ export function createReadOnlyFetch(
       if (!isReadOnlyHttpRequestAllowed(method, rawUrl)) {
         return Promise.reject(
           new ReadOnlyError(
-            `Read-only mode is active (${formatSourceLabel(state.source)}): blocked ${method} request.`
-          )
+            `Read-only mode is active (${
+              formatSourceLabel(state.source)
+            }): blocked ${method} request.`,
+          ),
         );
+      }
+
+      // Prevent redirects on allowlisted POST (:entities) from forwarding POST to an unallowlisted path
+      if (method === "POST") {
+        return baseFetch(input, { ...init, redirect: "error" });
       }
     }
     return baseFetch(input, init);

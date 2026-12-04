@@ -2,26 +2,27 @@ import assert from "node:assert/strict";
 import { Command } from "@cliffy/command";
 import {
   assertWritableCommand,
+  type CommandTreeNode,
   createReadOnlyFetch,
   isMutatingCommandPath,
   isReadOnlyHttpRequestAllowed,
   MUTATING_SUBCOMMANDS,
+  needsReadOnlyEnforcement,
   parseReadOnlyConfigValue,
   parseReadOnlyEnv,
   ReadOnlyError,
   resolveCommandPathFromArgs,
   resolveReadOnlyState,
-  type CommandTreeNode,
 } from "./read-only.ts";
 
-Deno.test("parseReadOnlyEnv and parseReadOnlyConfigValue validate boolean strings strictly", () => {
+Deno.test("parseReadOnlyEnv and parseReadOnlyConfigValue fail closed on empty/invalid values", () => {
   assert.equal(parseReadOnlyEnv(undefined), undefined);
-  assert.equal(parseReadOnlyEnv(""), undefined);
-  assert.equal(parseReadOnlyEnv("   "), undefined);
   assert.equal(parseReadOnlyEnv("1"), true);
   assert.equal(parseReadOnlyEnv("TRUE"), true);
   assert.equal(parseReadOnlyEnv("0"), false);
   assert.equal(parseReadOnlyEnv("false"), false);
+  assert.throws(() => parseReadOnlyEnv(""), /Invalid GTM_READ_ONLY value/);
+  assert.throws(() => parseReadOnlyEnv("   "), /Invalid GTM_READ_ONLY value/);
   assert.throws(() => parseReadOnlyEnv("yes"), /Invalid GTM_READ_ONLY value/);
   assert.throws(() => parseReadOnlyEnv("2"), /Invalid GTM_READ_ONLY value/);
 
@@ -31,7 +32,7 @@ Deno.test("parseReadOnlyEnv and parseReadOnlyConfigValue validate boolean string
   assert.throws(() => parseReadOnlyConfigValue("yes"), /readOnly must be true or false/);
 });
 
-Deno.test("resolveReadOnlyState enforces precedence: flag > env > config > default", () => {
+Deno.test("resolveReadOnlyState enforces precedence and rejects non-boolean config.readOnly", () => {
   assert.deepEqual(resolveReadOnlyState({}), { enabled: false, source: "default" });
   assert.deepEqual(resolveReadOnlyState({ configValue: true }), {
     enabled: true,
@@ -51,11 +52,42 @@ Deno.test("resolveReadOnlyState enforces precedence: flag > env > config > defau
     enabled: true,
     source: "flag",
   });
-  // Invalid env fails fast even when flag is set
+  // Invalid/empty env fails fast even when flag is set
   assert.throws(
     () => resolveReadOnlyState({ cliFlag: true, envValue: "invalid" }),
-    /Invalid GTM_READ_ONLY value/
+    /Invalid GTM_READ_ONLY value/,
   );
+  assert.throws(
+    () => resolveReadOnlyState({ envValue: "" }),
+    /Invalid GTM_READ_ONLY value/,
+  );
+  // Hand-edited non-boolean config.readOnly (e.g. "true") must fail closed instead of allowing writes
+  assert.throws(
+    () => resolveReadOnlyState({ configValue: "true" }),
+    /Invalid config value for "readOnly"/,
+  );
+  assert.throws(
+    () => resolveReadOnlyState({ configValue: 1 }),
+    /Invalid config value for "readOnly"/,
+  );
+});
+
+Deno.test("needsReadOnlyEnforcement skips local-only commands so auth/config stay usable when config is broken", () => {
+  assert.equal(needsReadOnlyEnforcement([]), false);
+  assert.equal(needsReadOnlyEnforcement(["auth", "status"]), false);
+  assert.equal(needsReadOnlyEnforcement(["auth", "logout"]), false);
+  assert.equal(needsReadOnlyEnforcement(["auth", "login"]), false);
+  assert.equal(needsReadOnlyEnforcement(["config", "get"]), false);
+  assert.equal(needsReadOnlyEnforcement(["config", "set"]), false);
+  assert.equal(needsReadOnlyEnforcement(["config", "unset"]), false);
+  assert.equal(needsReadOnlyEnforcement(["upgrade"]), false);
+  assert.equal(needsReadOnlyEnforcement(["agent", "guide"]), false);
+
+  // Commands that call GTM API must enforce read-only state
+  assert.equal(needsReadOnlyEnforcement(["config", "setup"]), true);
+  assert.equal(needsReadOnlyEnforcement(["tags", "create"]), true);
+  assert.equal(needsReadOnlyEnforcement(["tags", "list"]), true);
+  assert.equal(needsReadOnlyEnforcement(["folders", "entities"]), true);
 });
 
 Deno.test("isMutatingCommandPath and assertWritableCommand block GTM writes and allow reads + local CLI commands", () => {
@@ -63,34 +95,38 @@ Deno.test("isMutatingCommandPath and assertWritableCommand block GTM writes and 
     assert.equal(isMutatingCommandPath(["tags", action]), true);
     assert.throws(
       () => assertWritableCommand(["tags", action], { enabled: true, source: "flag" }),
-      ReadOnlyError
+      ReadOnlyError,
     );
   }
 
   // Read-only GTM commands
-  for (const path of [
-    ["tags", "list"],
-    ["tags", "get"],
-    ["folders", "entities"],
-    ["versions", "live"],
-    ["version-headers", "latest"],
-    ["workspaces", "status"],
-    ["containers", "snippet"],
-  ]) {
+  for (
+    const path of [
+      ["tags", "list"],
+      ["tags", "get"],
+      ["folders", "entities"],
+      ["versions", "live"],
+      ["version-headers", "latest"],
+      ["workspaces", "status"],
+      ["containers", "snippet"],
+    ]
+  ) {
     assert.equal(isMutatingCommandPath(path), false);
     assertWritableCommand(path, { enabled: true, source: "config" });
   }
 
   // Local CLI commands (must remain usable even when readOnly = true in config)
-  for (const path of [
-    ["config", "set"],
-    ["config", "unset"],
-    ["config", "get"],
-    ["auth", "login"],
-    ["auth", "logout"],
-    ["upgrade"],
-    ["agent", "guide"],
-  ]) {
+  for (
+    const path of [
+      ["config", "set"],
+      ["config", "unset"],
+      ["config", "get"],
+      ["auth", "login"],
+      ["auth", "logout"],
+      ["upgrade"],
+      ["agent", "guide"],
+    ]
+  ) {
     assert.equal(isMutatingCommandPath(path), false);
     assertWritableCommand(path, { enabled: true, source: "config" });
   }
@@ -123,19 +159,20 @@ Deno.test("resolveCommandPathFromArgs walks Cliffy command tree without confusin
   // Option value "create" after `--name` must NOT be mistaken for subcommand
   assert.deepEqual(
     resolveCommandPathFromArgs(tree, ["tags", "list", "--name", "create", "-qo", "json"]),
-    ["tags", "list"]
+    ["tags", "list"],
   );
 });
 
 Deno.test("isReadOnlyHttpRequestAllowed and createReadOnlyFetch allow GET/HEAD/folders:entities and block mutations", async () => {
-  const base = "https://tagmanager.googleapis.com/tagmanager/v2/accounts/1/containers/2/workspaces/3";
+  const base =
+    "https://tagmanager.googleapis.com/tagmanager/v2/accounts/1/containers/2/workspaces/3";
 
   assert.equal(isReadOnlyHttpRequestAllowed("GET", `${base}/tags`), true);
   assert.equal(isReadOnlyHttpRequestAllowed("HEAD", `${base}/tags`), true);
   assert.equal(isReadOnlyHttpRequestAllowed("POST", `${base}/folders/42:entities`), true);
   assert.equal(
     isReadOnlyHttpRequestAllowed("POST", `${base}/folders/42:entities?pageToken=abc`),
-    true
+    true,
   );
 
   // Mutating endpoints must all be blocked
@@ -148,28 +185,32 @@ Deno.test("isReadOnlyHttpRequestAllowed and createReadOnlyFetch allow GET/HEAD/f
   assert.equal(
     isReadOnlyHttpRequestAllowed(
       "POST",
-      "https://tagmanager.googleapis.com/tagmanager/v2/accounts/1/containers/2/versions/5:publish"
+      "https://tagmanager.googleapis.com/tagmanager/v2/accounts/1/containers/2/versions/5:publish",
     ),
-    false
+    false,
   );
 
   let fetchCalls = 0;
-  const mockFetch: typeof fetch = () => {
+  let lastRedirect: RequestRedirect | undefined;
+  const mockFetch: typeof fetch = (_input, init) => {
     fetchCalls++;
+    lastRedirect = init?.redirect;
     return Promise.resolve(new Response("{}", { status: 200 }));
   };
 
   const guarded = createReadOnlyFetch(mockFetch, () => ({ enabled: true, source: "env" }));
 
-  // Allowed calls pass through
+  // Allowed calls pass through; allowlisted POST enforces redirect: "error"
   await guarded(`${base}/tags`, { method: "GET" });
+  assert.equal(lastRedirect, undefined);
   await guarded(`${base}/folders/42:entities`, { method: "POST" });
+  assert.equal(lastRedirect, "error");
   assert.equal(fetchCalls, 2);
 
   // Blocked call rejects BEFORE reaching mockFetch
   await assert.rejects(
     guarded(`${base}/tags`, { method: "POST" }),
-    (err: unknown) => err instanceof ReadOnlyError && err.message.includes("GTM_READ_ONLY")
+    (err: unknown) => err instanceof ReadOnlyError && err.message.includes("GTM_READ_ONLY"),
   );
   assert.equal(fetchCalls, 2);
 
