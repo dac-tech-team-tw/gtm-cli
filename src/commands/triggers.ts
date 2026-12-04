@@ -24,7 +24,7 @@ export const triggersCommand = new Command()
   })
   // List triggers
   .command("list")
-  .description("List all triggers in a workspace")
+  .description("List triggers in a workspace (filters are applied client-side after fetching workspace triggers)")
   .example(
     "Filter by folder union + name/type intersection",
     'gtm triggers list --folder-id 123 --folder-name "^Team_" --name "Click" --type click'
@@ -99,9 +99,11 @@ export const triggersCommand = new Command()
   })
   // Get trigger
   .command("get")
-  .description("Get details for a specific trigger by ID or exact name (exits with code 2 if not found)")
+  .description(
+    "Get details for a specific trigger — provide exactly one of --trigger-id or --name (case-sensitive exact match). Exit codes: 0 found, 2 not found, 1 other/validation error"
+  )
   .example("Get by ID", "gtm triggers get --trigger-id 594")
-  .example("Get by exact name", 'gtm triggers get --name "Scroll Depth" -o json')
+  .example("Get by exact name", 'gtm -q triggers get --name "Scroll Depth" -o json')
   .option("-a, --account-id <id:string>", "GTM Account ID")
   .option("-c, --container-id <id:string>", "GTM Container ID")
   .option("-w, --workspace-id <id:string>", "GTM Workspace ID")

@@ -238,7 +238,7 @@ export const foldersCommand = new Command()
   // Get folder entities
   .command("entities")
   .description(
-    "List all entities (tags, triggers, variables) in a folder (auto-paginated; falls back to workspace lists on read-only 403/404)"
+    "List all entities (tags, triggers, variables) in a folder (auto-paginated; if the first folders.entities call returns a non-quota 403/404 and folders.get succeeds, falls back to listing workspace resources of the selected --kind(s) and filtering by parentFolderId)"
   )
   .example("Table view of folder contents", "gtm folders entities --folder-id 123")
   .example(

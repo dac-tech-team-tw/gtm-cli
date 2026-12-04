@@ -88,7 +88,7 @@ const main = new Command()
   .example("List accounts", "gtm accounts list")
   .example("List containers", "gtm containers list --account-id 123456")
   .example("List tags", "gtm tags list --folder-id 123 --modified-since 2026-11-23")
-  .example("Get tag by name", 'gtm tags get --name "GA4-Click" -o json')
+  .example("Get tag by name", 'gtm -q tags get --name "GA4-Click" -o json')
   .example("Create tag", 'gtm tags create --name "My Tag" --type html --config-file tag.json')
   .example("Export & diff", "gtm --read-only export --folder-id 123 -o snap.json && gtm diff old.json snap.json")
   .example("Setup defaults", "gtm config setup")
@@ -99,7 +99,7 @@ const main = new Command()
   .globalOption("-q, --quiet", "Suppress non-essential output")
   .globalOption(
     "-v, --verbose",
-    "Print HTTP request/response debug info to stderr, tokens redacted (or GTM_DEBUG=1)",
+    "Log HTTP method/URL/status and non-2xx error body to stderr, tokens redacted (or GTM_DEBUG=1|true)",
     {
       value: (val: boolean) => {
         setVerbose(val);
@@ -109,7 +109,7 @@ const main = new Command()
   )
   .globalOption(
     "--read-only",
-    "Block all mutating GTM API operations (or GTM_READ_ONLY=1 / config set readOnly true)"
+    "Block mutating GTM API operations with exit code 1 (precedence: --read-only > GTM_READ_ONLY=1|true|0|false > config readOnly; invalid/empty env fails closed)"
   )
   .globalOption("--no-color", "Disable colored output")
   .globalAction(async function (options) {

@@ -24,7 +24,7 @@ export const tagsCommand = new Command()
   })
   // List tags
   .command("list")
-  .description("List all tags in a workspace")
+  .description("List tags in a workspace (filters are applied client-side after fetching workspace tags)")
   .example(
     "Filter by folder union + name/type intersection",
     'gtm tags list --folder-id 123 --folder-name "^Team_" --name "GA4-Click" --type gaawe'
@@ -99,9 +99,11 @@ export const tagsCommand = new Command()
   })
   // Get tag
   .command("get")
-  .description("Get details for a specific tag by ID or exact name (exits with code 2 if not found)")
+  .description(
+    "Get details for a specific tag — provide exactly one of --tag-id or --name (case-sensitive exact match). Exit codes: 0 found, 2 not found, 1 other/validation error"
+  )
   .example("Get by ID", "gtm tags get --tag-id 980")
-  .example("Get by exact name", 'gtm tags get --name "[XX]GA4-Click-Apply CTA" -o json')
+  .example("Get by exact name", 'gtm -q tags get --name "[XX]GA4-Click-Apply CTA" -o json')
   .option("-a, --account-id <id:string>", "GTM Account ID")
   .option("-c, --container-id <id:string>", "GTM Container ID")
   .option("-w, --workspace-id <id:string>", "GTM Workspace ID")

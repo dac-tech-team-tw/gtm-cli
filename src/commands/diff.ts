@@ -35,14 +35,16 @@ async function readSnapshotFile(filePath: string): Promise<SnapshotDocument> {
 
 export const diffCommand = new Command()
   .name("diff")
-  .description("Offline comparison of two GTM audit snapshots created by `gtm export`")
+  .description(
+    "Offline comparison of two GTM audit snapshots created by `gtm export` (exits 0 on successful comparison even when differences exist; exits 1 on file/parse/argument errors)"
+  )
   .example("Compare two snapshots", "gtm diff snapshot-2026-11.json snapshot-2026-12.json")
   .example("Output diff as JSON", "gtm diff before.json after.json -o json")
   .example("Minimal output for AI agents", "gtm diff before.json after.json -o compact")
   .arguments("<before:string> <after:string>")
   .option(
     "--include-metadata",
-    "Include volatile metadata fields (fingerprint, modified, path, tagManagerUrl, accountId, containerId, workspaceId)",
+    "Include per-resource volatile metadata fields (fingerprint, modified, path, tagManagerUrl, accountId, containerId, workspaceId); top-level source/scope/exportedAt are not compared",
     {
       default: false,
     },

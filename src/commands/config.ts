@@ -24,6 +24,8 @@ const VALID_KEYS: ConfigKey[] = [
   "readOnly",
 ];
 
+const VALID_KEYS_LIST = VALID_KEYS.join(", ");
+
 export const configCommand = new Command()
   .name("config")
   .description("Manage GTM CLI configuration")
@@ -32,9 +34,7 @@ export const configCommand = new Command()
   })
   // Get configuration value
   .command("get")
-  .description(
-    "Get a configuration value (keys: defaultAccountId, defaultContainerId, defaultWorkspaceId, outputFormat, readOnly)"
-  )
+  .description(`Get a configuration value (keys: ${VALID_KEYS_LIST})`)
   .arguments("[key:string]")
   .option("-o, --output <format:string>", "Output format (json, table)", { default: "table" })
   .action(async (options, key?: string) => {
@@ -63,10 +63,10 @@ export const configCommand = new Command()
   // Set configuration value
   .command("set")
   .description(
-    "Set a configuration value (keys: defaultAccountId, defaultContainerId, defaultWorkspaceId, outputFormat, readOnly)"
+    `Set a configuration value (keys: ${VALID_KEYS_LIST}; readOnly accepts true|false and can be overridden by GTM_READ_ONLY=0|false or --read-only)`
   )
   .example("Enable read-only mode", "gtm config set readOnly true")
-  .example("Set default output format", "gtm config set outputFormat json")
+  .example("Set default account ID", "gtm config set defaultAccountId 123456")
   .arguments("<key:string> <value:string>")
   .action(async (_options, key: string, value: string) => {
     try {
@@ -97,9 +97,7 @@ export const configCommand = new Command()
   })
   // Unset configuration value
   .command("unset")
-  .description(
-    "Remove a configuration value (keys: defaultAccountId, defaultContainerId, defaultWorkspaceId, outputFormat, readOnly)"
-  )
+  .description(`Remove a configuration value (keys: ${VALID_KEYS_LIST})`)
   .arguments("<key:string>")
   .action(async (_options, key: string) => {
     try {

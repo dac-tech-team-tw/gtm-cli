@@ -89,8 +89,8 @@ gtm config get
 gtm config set defaultAccountId YOUR_ACCOUNT_ID
 gtm config set defaultContainerId YOUR_CONTAINER_ID
 gtm config set defaultWorkspaceId YOUR_WORKSPACE_ID
-gtm config set outputFormat json  # For programmatic use
-gtm config set readOnly true      # Optional: lock CLI to read-only mode
+gtm config set readOnly true      # Optional: lock CLI to read-only mode (true|false)
+# For programmatic JSON parsing, pass `-q -o json` explicitly on each command.
 
 # Get specific config value
 gtm config get defaultAccountId
@@ -107,23 +107,28 @@ gtm config get defaultAccountId
 
 #### List & Filter Resources
 ```bash
-# List all tags (table shows local Modified time; JSON includes both fingerprint and modified)
+# List tags (table shows local Modified time; JSON derives `modified` when `fingerprint` is valid)
+# Note: filtering is applied client-side after fetching the workspace's resources of that kind.
 gtm tags list
 
-# Filter by folder ID/name, name regex, type, or modified time
+# Filter by folder ID/name (union), name regex, type, or modified time (local midnight, inclusive;
+# items without a valid fingerprint are excluded by --modified-since)
 gtm tags list --folder-id 123 --folder-id 456
 gtm tags list --folder-name "^Team_" --name "GA4-Click" --type gaawe
 gtm tags list --modified-since 2026-11-23
 
 # List entities inside a folder (default table; -o compact saves agent context)
+# If the first folders.entities call returns a non-quota 403/404 and folders.get succeeds,
+# falls back to listing workspace resources of the selected --kind(s) filtered by parentFolderId.
 gtm folders entities --folder-id 123
 gtm folders entities --folder-id 123 --kind tag,trigger --modified-since 2026-11-23
 gtm folders entities --folder-id 123 -o compact
 
-# Get a specific resource by ID or exact name (exits with code 2 when not found)
+# Get a specific resource — provide exactly one of ID or --name (case-sensitive exact match).
+# Exit codes: 0 found, 2 not found (HTTP 404 by ID or no exact match by name), 1 other/validation error.
 gtm tags get --tag-id 5
-gtm tags get --name "[XX]GA4-Click-Apply CTA" -o json
-gtm variables get --name "GA4 Measurement ID" -o json
+gtm -q tags get --name "[XX]GA4-Click-Apply CTA" -o json
+gtm -q variables get --name "GA4 Measurement ID" -o json
 
 # List triggers, variables, and custom templates
 gtm triggers list
@@ -133,16 +138,22 @@ gtm templates list
 
 #### Read-Only Auditing, Snapshots & Diff
 ```bash
-# Enforce read-only mode (precedence: --read-only > GTM_READ_ONLY=1 > config readOnly)
+# Enforce read-only mode (blocks mutating GTM operations with exit code 1; only blocks mutations, not reads).
+# Precedence: --read-only > GTM_READ_ONLY (1|true|0|false; 0/false overrides config) > config readOnly (true|false).
+# Empty or invalid GTM_READ_ONLY fails closed with exit code 1 even when --read-only is passed.
 GTM_READ_ONLY=1 gtm tags list --folder-id 123
+
+# Export audit snapshot (reads workspace folders/tags/triggers/variables/built-in variables and filters client-side;
+# includes cross-folder and built-in referenced trigger summaries in referencedTriggers)
 gtm --read-only export --folder-id 123 --folder-id 456 -o snapshot-2026-12.json
 
-# Offline diff between two audit snapshots (table / compact / json)
+# Offline diff between two audit snapshots (exits 0 on success even with differences; exits 1 on file/parse/arg error).
+# Note: --include-metadata only includes per-resource volatile fields; top-level source/scope/exportedAt are not compared.
 gtm diff snapshot-2026-11.json snapshot-2026-12.json
 gtm diff snapshot-2026-11.json snapshot-2026-12.json -o compact
 gtm diff snapshot-2026-11.json snapshot-2026-12.json -o json
 
-# Debug HTTP status/body on stderr (tokens redacted; or GTM_DEBUG=1)
+# Debug HTTP method/URL/status and non-2xx error body on stderr (tokens redacted; or GTM_DEBUG=1|true)
 gtm -v folders entities --folder-id 123
 ```
 
@@ -840,13 +851,18 @@ gtm tags get --tag-id EXAMPLE_ID -o json
 
 ### 3. Validate IDs Exist
 ```bash
-# Before using an ID, verify it exists
+# Before using an ID, verify it exists (exit 0 = found, 2 = not found, 1 = other error)
 TRIGGER_ID=20
-if gtm triggers get --trigger-id $TRIGGER_ID &>/dev/null; then
+gtm triggers get --trigger-id "$TRIGGER_ID" >/dev/null 2>&1
+rc=$?
+if [ "$rc" -eq 0 ]; then
   echo "Trigger exists"
-else
+elif [ "$rc" -eq 2 ]; then
   echo "Trigger not found"
-  exit 1
+  exit 2
+else
+  echo "Failed to check trigger (exit $rc)"
+  exit "$rc"
 fi
 ```
 
