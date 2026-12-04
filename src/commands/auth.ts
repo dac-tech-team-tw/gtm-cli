@@ -23,7 +23,7 @@ export const authCommand = new Command()
   })
   // Login command
   .command("login")
-  .description("Authenticate with Google Tag Manager")
+  .description("Authenticate or re-authenticate with Google Tag Manager")
   .option(
     "-s, --service-account <path:string>",
     "Path to service account key JSON file"
@@ -41,17 +41,8 @@ export const authCommand = new Command()
       }
 
       // OAuth authentication (default)
-      const status = await getAuthStatus();
-
-      if (status.authenticated) {
-        info(`Already authenticated as ${status.email}`);
-        info(
-          "Run 'gtm auth logout' to sign out first, or use 'gtm auth status' to view details."
-        );
-        return;
-      }
-
       const credentials = await login();
+      await clearAuthMethod();
       success(`Successfully authenticated as ${credentials.userEmail}`);
       info("You can now use GTM CLI to manage your Tag Manager resources.");
     } catch (err) {
