@@ -330,6 +330,24 @@ Deno.test("parseSnapshotJson rejects duplicate IDs, missing IDs, and malformed r
     () => parseSnapshotJson(JSON.stringify(withoutRefBiv), "no-rb.json"),
     /no-rb\.json.*"referencedBuiltInVariables" must be an array/,
   );
+
+  // Non-string name or type on resources must be rejected with field and index
+  assert.throws(
+    () =>
+      parseSnapshotJson(
+        JSON.stringify({ ...base, tags: [{ tagId: "1", name: 123 }] }),
+        "bad-name.json",
+      ),
+    /bad-name\.json.*"tags\[0\]\.name" must be a string/,
+  );
+  assert.throws(
+    () =>
+      parseSnapshotJson(
+        JSON.stringify({ ...base, triggers: [{ triggerId: "1", name: "T", type: { bad: true } }] }),
+        "bad-type.json",
+      ),
+    /bad-type\.json.*"triggers\[0\]\.type" must be a string/,
+  );
 });
 
 Deno.test("diffSnapshots detects referencedTriggers changes and includes them in summary and rows", () => {

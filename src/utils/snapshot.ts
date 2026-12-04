@@ -484,6 +484,20 @@ function validateResourceArray(
         } at "${fieldName}[${i}]".`,
       );
     }
+    if (item.name !== undefined && item.name !== null && typeof item.name !== "string") {
+      throw new Error(
+        `Invalid snapshot ${
+          JSON.stringify(sourceLabel)
+        }: "${fieldName}[${i}].name" must be a string.`,
+      );
+    }
+    if (item.type !== undefined && item.type !== null && typeof item.type !== "string") {
+      throw new Error(
+        `Invalid snapshot ${
+          JSON.stringify(sourceLabel)
+        }: "${fieldName}[${i}].type" must be a string.`,
+      );
+    }
     seenIds.add(id);
   }
 }
