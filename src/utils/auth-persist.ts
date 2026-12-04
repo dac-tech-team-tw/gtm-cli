@@ -1,7 +1,7 @@
 /**
  * Atomic credential persistence and auth-method switch helpers.
- * Keeps filesystem writes rollback-safe so failed OAuth logins never leave
- * partially overwritten credentials alongside a stale auth-method.json.
+ * Keeps OAuth login commits rollback-safe so failed logins do not silently
+ * leave partially overwritten credentials alongside a stale auth-method.json.
  */
 
 import { ensureDir } from "@std/fs";
@@ -19,6 +19,7 @@ export interface AuthPersistOps {
   rename?: (oldPath: string, newPath: string) => Promise<void>;
   remove?: (path: string) => Promise<void>;
   lstat?: (path: string) => Promise<Deno.FileInfo>;
+  logError?: (message: string) => void;
   isWindows?: boolean;
 }
 
@@ -56,9 +57,34 @@ export async function writeFileAtomically(
 }
 
 /**
+ * Restore previous credentials bytes during rollback.
+ * Prefers atomic replacement, falling back to an in-place write when the
+ * parent directory has become read-only while credentials.json remains writable.
+ */
+async function restoreCredentialsFile(
+  credentialsPath: string,
+  previousCredentials: Uint8Array,
+  ops: AuthPersistOps,
+): Promise<void> {
+  try {
+    await writeFileAtomically(credentialsPath, previousCredentials, ops);
+  } catch {
+    const writeFileFn = ops.writeFile ?? Deno.writeFile;
+    const chmodFn = ops.chmod ?? Deno.chmod;
+    const isWindows = ops.isWindows ?? (Deno.build.os === "windows");
+    await writeFileFn(credentialsPath, previousCredentials);
+    if (!isWindows) {
+      await chmodFn(credentialsPath, DEFAULT_CREDENTIAL_MODE);
+    }
+  }
+}
+
+/**
  * Atomically persist OAuth credentials and remove any saved auth-method.json.
  * If removing auth-method.json fails, rolls back credentials.json to its
- * previous bytes (or deletes it if it did not previously exist).
+ * previous bytes (or deletes it if it did not previously exist). If rollback
+ * itself fails, logs the rollback failure to stderr and surfaces it in the
+ * thrown error.
  */
 export async function commitOAuthCredentials(
   credentialsPath: string,
@@ -69,6 +95,7 @@ export async function commitOAuthCredentials(
   const readFileFn = ops.readFile ?? Deno.readFile;
   const removeFn = ops.remove ?? Deno.remove;
   const lstatFn = ops.lstat ?? Deno.lstat;
+  const logError = ops.logError ?? ((msg: string) => console.error(msg));
 
   let hasAuthMethod = true;
   try {
@@ -100,11 +127,21 @@ export async function commitOAuthCredentials(
       await removeFn(authMethodPath);
     } catch (err) {
       if (!(err instanceof Deno.errors.NotFound)) {
-        if (previousCredentials !== null) {
-          await writeFileAtomically(credentialsPath, previousCredentials, ops)
-            .catch(() => {});
-        } else {
-          await removeFn(credentialsPath).catch(() => {});
+        try {
+          if (previousCredentials !== null) {
+            await restoreCredentialsFile(credentialsPath, previousCredentials, ops);
+          } else {
+            await removeFn(credentialsPath);
+          }
+        } catch (rollbackErr) {
+          const primaryMsg = err instanceof Error ? err.message : String(err);
+          const rollbackMsg = rollbackErr instanceof Error
+            ? rollbackErr.message
+            : String(rollbackErr);
+          const detail =
+            `Rollback failed after auth-method cleanup error (${rollbackMsg}); local auth files may be inconsistent.`;
+          logError(detail);
+          throw new Error(`${primaryMsg} (${detail})`, { cause: err });
         }
         throw err;
       }

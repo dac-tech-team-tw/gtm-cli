@@ -134,6 +134,95 @@ Deno.test(
 );
 
 Deno.test(
+  "commitOAuthCredentials restores previous credentials in-place if directory turns read-only mid-commit",
+  async () => {
+    if (Deno.build.os === "windows") return;
+    await withTempDir(async (dir) => {
+      const credsPath = `${dir}/credentials.json`;
+      const methodPath = `${dir}/auth-method.json`;
+      const oldCreds = JSON.stringify({ userEmail: "old@example.com" });
+      const oldMethod = JSON.stringify({ method: "service-account" });
+
+      await Deno.writeTextFile(credsPath, oldCreds);
+      await Deno.writeTextFile(methodPath, oldMethod);
+      await Deno.chmod(credsPath, 0o600);
+
+      let threw = false;
+      try {
+        await commitOAuthCredentials(
+          credsPath,
+          methodPath,
+          JSON.stringify({ userEmail: "new@example.com" }),
+          {
+            rename: async (oldPath, newPath) => {
+              await Deno.rename(oldPath, newPath);
+              // Flip directory to read-only right after rename, before auth-method removal
+              await Deno.chmod(dir, 0o500);
+            },
+          },
+        );
+      } catch {
+        threw = true;
+      } finally {
+        await Deno.chmod(dir, 0o700);
+      }
+
+      assert(threw, "Expected remove failure when directory becomes read-only mid-commit");
+      assertEquals(
+        await Deno.readTextFile(credsPath),
+        oldCreds,
+        "In-place rollback should restore previous credentials.json",
+      );
+      assertEquals(await Deno.readTextFile(methodPath), oldMethod);
+    });
+  },
+);
+
+Deno.test(
+  "commitOAuthCredentials reports rollback failure to stderr when newly created credentials cannot be deleted",
+  async () => {
+    if (Deno.build.os === "windows") return;
+    await withTempDir(async (dir) => {
+      const credsPath = `${dir}/credentials.json`;
+      const methodPath = `${dir}/auth-method.json`;
+      const oldMethod = JSON.stringify({ method: "service-account" });
+      await Deno.writeTextFile(methodPath, oldMethod);
+
+      const loggedErrors: string[] = [];
+      let caughtError: Error | null = null;
+      try {
+        await commitOAuthCredentials(
+          credsPath,
+          methodPath,
+          JSON.stringify({ userEmail: "new@example.com" }),
+          {
+            rename: async (oldPath, newPath) => {
+              await Deno.rename(oldPath, newPath);
+              await Deno.chmod(dir, 0o500);
+            },
+            logError: (msg) => loggedErrors.push(msg),
+          },
+        );
+      } catch (err) {
+        caughtError = err instanceof Error ? err : new Error(String(err));
+      } finally {
+        await Deno.chmod(dir, 0o700);
+      }
+
+      assert(caughtError !== null, "Expected error when remove and rollback both fail");
+      assert(
+        loggedErrors.some((msg) => msg.includes("Rollback failed")),
+        "Rollback failure should be logged to stderr",
+      );
+      assert(
+        caughtError.message.includes("Rollback failed"),
+        "Thrown error should mention rollback failure",
+      );
+    });
+  },
+);
+
+Deno.test(
   "commitOAuthCredentials deletes newly written credentials.json on rollback if none existed before",
   async () => {
     await withTempDir(async (dir) => {
