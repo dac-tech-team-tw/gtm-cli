@@ -179,7 +179,50 @@ Deno.test(
 );
 
 Deno.test(
-  "commitOAuthCredentials reports rollback failure to stderr when newly created credentials cannot be deleted",
+  "commitOAuthCredentials scrubs newly created credentials in-place if directory turns read-only mid-commit",
+  async () => {
+    if (Deno.build.os === "windows") return;
+    await withTempDir(async (dir) => {
+      const credsPath = `${dir}/credentials.json`;
+      const methodPath = `${dir}/auth-method.json`;
+      const oldMethod = JSON.stringify({ method: "service-account" });
+      await Deno.writeTextFile(methodPath, oldMethod);
+
+      let threw = false;
+      try {
+        await commitOAuthCredentials(
+          credsPath,
+          methodPath,
+          JSON.stringify({
+            accessToken: "secret-access",
+            refreshToken: "secret-refresh",
+            userEmail: "new@example.com",
+          }),
+          {
+            rename: async (oldPath, newPath) => {
+              await Deno.rename(oldPath, newPath);
+              await Deno.chmod(dir, 0o500);
+            },
+          },
+        );
+      } catch {
+        threw = true;
+      } finally {
+        await Deno.chmod(dir, 0o700);
+      }
+
+      assert(threw, "Expected remove failure when directory becomes read-only mid-commit");
+      const content = await Deno.readTextFile(credsPath);
+      assertEquals(JSON.parse(content), null, "Scrubbed credentials.json should parse as null");
+      assert(!content.includes("secret-access"), "Access token must not remain on disk");
+      assert(!content.includes("secret-refresh"), "Refresh token must not remain on disk");
+      assertEquals(await Deno.readTextFile(methodPath), oldMethod);
+    });
+  },
+);
+
+Deno.test(
+  "commitOAuthCredentials reports rollback failure to stderr when both remove and in-place scrub fail",
   async () => {
     if (Deno.build.os === "windows") return;
     await withTempDir(async (dir) => {
@@ -198,6 +241,8 @@ Deno.test(
           {
             rename: async (oldPath, newPath) => {
               await Deno.rename(oldPath, newPath);
+              // Make both the file and directory read-only so neither remove nor scrub can succeed
+              await Deno.chmod(newPath, 0o400);
               await Deno.chmod(dir, 0o500);
             },
             logError: (msg) => loggedErrors.push(msg),
@@ -207,9 +252,10 @@ Deno.test(
         caughtError = err instanceof Error ? err : new Error(String(err));
       } finally {
         await Deno.chmod(dir, 0o700);
+        await Deno.chmod(credsPath, 0o600).catch(() => {});
       }
 
-      assert(caughtError !== null, "Expected error when remove and rollback both fail");
+      assert(caughtError !== null, "Expected error when remove and scrub both fail");
       assert(
         loggedErrors.some((msg) => msg.includes("Rollback failed")),
         "Rollback failure should be logged to stderr",

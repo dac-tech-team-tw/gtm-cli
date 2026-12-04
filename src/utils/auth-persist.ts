@@ -80,11 +80,38 @@ async function restoreCredentialsFile(
 }
 
 /**
+ * Remove a newly created credentials.json during rollback.
+ * If unlink fails (e.g. parent directory turned read-only mid-commit while the
+ * file itself remains 0600 writable), scrubs the file in-place with JSON `null`
+ * so no tokens or usable OAuth session remain on disk.
+ */
+async function removeOrScrubNewCredentials(
+  credentialsPath: string,
+  ops: AuthPersistOps,
+): Promise<void> {
+  const removeFn = ops.remove ?? Deno.remove;
+  try {
+    await removeFn(credentialsPath);
+  } catch (removeErr) {
+    if (removeErr instanceof Deno.errors.NotFound) {
+      return;
+    }
+    const writeFileFn = ops.writeFile ?? Deno.writeFile;
+    const chmodFn = ops.chmod ?? Deno.chmod;
+    const isWindows = ops.isWindows ?? (Deno.build.os === "windows");
+    await writeFileFn(credentialsPath, new TextEncoder().encode("null"));
+    if (!isWindows) {
+      await chmodFn(credentialsPath, DEFAULT_CREDENTIAL_MODE);
+    }
+  }
+}
+
+/**
  * Atomically persist OAuth credentials and remove any saved auth-method.json.
  * If removing auth-method.json fails, rolls back credentials.json to its
- * previous bytes (or deletes it if it did not previously exist). If rollback
- * itself fails, logs the rollback failure to stderr and surfaces it in the
- * thrown error.
+ * previous bytes (or removes/scrubs it if it did not previously exist). If
+ * rollback itself fails, logs the rollback failure to stderr and surfaces it
+ * in the thrown error.
  */
 export async function commitOAuthCredentials(
   credentialsPath: string,
@@ -131,7 +158,7 @@ export async function commitOAuthCredentials(
           if (previousCredentials !== null) {
             await restoreCredentialsFile(credentialsPath, previousCredentials, ops);
           } else {
-            await removeFn(credentialsPath);
+            await removeOrScrubNewCredentials(credentialsPath, ops);
           }
         } catch (rollbackErr) {
           const primaryMsg = err instanceof Error ? err.message : String(err);
