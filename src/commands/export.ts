@@ -20,7 +20,9 @@ import { buildSnapshot, parseExportCommandArgs } from "../utils/snapshot.ts";
 
 export const exportCommand = new Command()
   .name("export")
-  .description("Export a JSON audit snapshot of workspace or folder resources")
+  .description(
+    "Export a JSON audit snapshot of workspace or folder resources (reads workspace folders, tags, triggers, variables, and built-in variables; filters client-side and includes cross-folder/built-in referenced trigger summaries)"
+  )
   .example("Export specific folders", "gtm export --folder-id 123 --folder-id 456 -o snapshot.json")
   .example("Export folders by name regex", 'gtm export --folder-name "^Team_" -o snapshot.json')
   .option("-a, --account-id <id:string>", "GTM Account ID")

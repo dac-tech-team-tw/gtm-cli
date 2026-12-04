@@ -24,7 +24,7 @@ export const variablesCommand = new Command()
   })
   // List variables
   .command("list")
-  .description("List all variables in a workspace")
+  .description("List variables in a workspace (filters are applied client-side after fetching workspace variables)")
   .example(
     "Filter by folder union + name/type intersection",
     'gtm variables list --folder-id 123 --folder-name "^Team_" --name "GA4" --type c'
@@ -99,7 +99,11 @@ export const variablesCommand = new Command()
   })
   // Get variable
   .command("get")
-  .description("Get details for a specific variable by ID or exact name")
+  .description(
+    "Get details for a specific variable — provide exactly one of --variable-id or --name (case-sensitive exact match). Exit codes: 0 found, 2 not found, 1 other/validation error"
+  )
+  .example("Get by ID", "gtm variables get --variable-id 12")
+  .example("Get by exact name", 'gtm -q variables get --name "GA4 Measurement ID" -o json')
   .option("-a, --account-id <id:string>", "GTM Account ID")
   .option("-c, --container-id <id:string>", "GTM Container ID")
   .option("-w, --workspace-id <id:string>", "GTM Workspace ID")

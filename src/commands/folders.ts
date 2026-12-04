@@ -23,7 +23,8 @@ export const foldersCommand = new Command()
   })
   // List folders
   .command("list")
-  .description("List all folders in a workspace")
+  .description("List all folders in a workspace (shows local Modified time)")
+  .example("Folders modified since a date", "gtm folders list --modified-since 2026-11-23")
   .option("-a, --account-id <id:string>", "GTM Account ID")
   .option("-c, --container-id <id:string>", "GTM Container ID")
   .option("-w, --workspace-id <id:string>", "GTM Workspace ID")
@@ -236,7 +237,15 @@ export const foldersCommand = new Command()
   })
   // Get folder entities
   .command("entities")
-  .description("List all entities (tags, triggers, variables) in a folder")
+  .description(
+    "List all entities (tags, triggers, variables) in a folder (auto-paginated; if the first folders.entities call returns a non-quota 403/404 and folders.get succeeds, falls back to listing workspace resources of the selected --kind(s) and filtering by parentFolderId)"
+  )
+  .example("Table view of folder contents", "gtm folders entities --folder-id 123")
+  .example(
+    "Filter by kind and modified time",
+    "gtm folders entities --folder-id 123 --kind tag,trigger --modified-since 2026-11-23"
+  )
+  .example("Minimal output for AI agents", "gtm folders entities --folder-id 123 -o compact")
   .option("-a, --account-id <id:string>", "GTM Account ID")
   .option("-c, --container-id <id:string>", "GTM Container ID")
   .option("-w, --workspace-id <id:string>", "GTM Workspace ID")
