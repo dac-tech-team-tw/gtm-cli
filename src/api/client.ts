@@ -172,6 +172,7 @@ export async function paginateAll<T>(
   resultKey: string
 ): Promise<T[]> {
   const allResults: T[] = [];
+  const seenTokens = new Set<string>();
   let pageToken: string | undefined;
 
   do {
@@ -182,7 +183,14 @@ export async function paginateAll<T>(
       allResults.push(...items);
     }
 
-    pageToken = response.data.nextPageToken || undefined;
+    const nextToken = response.data.nextPageToken || undefined;
+    if (nextToken) {
+      if (seenTokens.has(nextToken)) {
+        throw new Error(`Pagination loop detected while listing ${resultKey}: repeated nextPageToken`);
+      }
+      seenTokens.add(nextToken);
+    }
+    pageToken = nextToken;
   } while (pageToken);
 
   return allResults;
