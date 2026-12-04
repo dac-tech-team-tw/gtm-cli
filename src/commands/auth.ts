@@ -23,7 +23,7 @@ export const authCommand = new Command()
   })
   // Login command
   .command("login")
-  .description("Authenticate with Google Tag Manager")
+  .description("Authenticate or re-authenticate with Google Tag Manager")
   .option(
     "-s, --service-account <path:string>",
     "Path to service account key JSON file"
@@ -41,19 +41,15 @@ export const authCommand = new Command()
       }
 
       // OAuth authentication (default)
-      const status = await getAuthStatus();
-
-      if (status.authenticated) {
-        info(`Already authenticated as ${status.email}`);
-        info(
-          "Run 'gtm auth logout' to sign out first, or use 'gtm auth status' to view details."
-        );
-        return;
-      }
-
       const credentials = await login();
       success(`Successfully authenticated as ${credentials.userEmail}`);
-      info("You can now use GTM CLI to manage your Tag Manager resources.");
+      if (Deno.env.get("GOOGLE_APPLICATION_CREDENTIALS")) {
+        warn(
+          "GOOGLE_APPLICATION_CREDENTIALS is set and takes precedence over OAuth credentials. Unset it to use this OAuth session."
+        );
+      } else {
+        info("You can now use GTM CLI to manage your Tag Manager resources.");
+      }
     } catch (err) {
       error(
         `Authentication failed: ${err instanceof Error ? err.message : String(err)}`

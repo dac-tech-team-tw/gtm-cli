@@ -5,9 +5,8 @@
  */
 
 import { GoogleAuth } from "google-auth-library";
-import { OAUTH_SCOPES } from "../config/constants.ts";
+import { getAuthMethodPath, getConfigDir, OAUTH_SCOPES } from "../config/constants.ts";
 import { ensureDir } from "@std/fs";
-import { getConfigDir } from "../config/constants.ts";
 
 /**
  * Service account key file structure
@@ -34,15 +33,13 @@ export interface AuthMethodConfig {
   serviceAccountEmail?: string;
 }
 
-const AUTH_METHOD_PATH = `${getConfigDir()}/auth-method.json`;
-
 /**
  * Save the current auth method configuration
  */
 export async function saveAuthMethod(config: AuthMethodConfig): Promise<void> {
   const configDir = getConfigDir();
   await ensureDir(configDir);
-  await Deno.writeTextFile(AUTH_METHOD_PATH, JSON.stringify(config, null, 2));
+  await Deno.writeTextFile(getAuthMethodPath(), JSON.stringify(config, null, 2));
 }
 
 /**
@@ -50,7 +47,7 @@ export async function saveAuthMethod(config: AuthMethodConfig): Promise<void> {
  */
 export async function loadAuthMethod(): Promise<AuthMethodConfig | null> {
   try {
-    const content = await Deno.readTextFile(AUTH_METHOD_PATH);
+    const content = await Deno.readTextFile(getAuthMethodPath());
     return JSON.parse(content) as AuthMethodConfig;
   } catch (error) {
     if (error instanceof Deno.errors.NotFound) {
@@ -65,7 +62,7 @@ export async function loadAuthMethod(): Promise<AuthMethodConfig | null> {
  */
 export async function clearAuthMethod(): Promise<void> {
   try {
-    await Deno.remove(AUTH_METHOD_PATH);
+    await Deno.remove(getAuthMethodPath());
   } catch (error) {
     if (!(error instanceof Deno.errors.NotFound)) {
       throw error;
