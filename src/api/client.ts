@@ -6,6 +6,7 @@ import { tagmanager, type tagmanager_v2 } from "@googleapis/tagmanager";
 import { getAccessToken } from "../auth/oauth.ts";
 import { getServiceAccountAccessToken } from "../auth/service-account.ts";
 import { createDebugFetch } from "../utils/debug.ts";
+import { createReadOnlyFetch } from "../utils/read-only.ts";
 
 // Re-export useful types
 export type TagManager = tagmanager_v2.Tagmanager;
@@ -49,7 +50,7 @@ export async function getTagManagerClient(): Promise<TagManager> {
     
     cachedClient = tagmanager({
       version: "v2",
-      fetchImplementation: createDebugFetch(fetch),
+      fetchImplementation: createReadOnlyFetch(createDebugFetch(fetch)),
       headers: {
         Authorization: `Bearer ${saToken.accessToken}`,
       },
@@ -70,7 +71,7 @@ export async function getTagManagerClient(): Promise<TagManager> {
     version: "v2",
     // Deno's fetch: gaxios would otherwise `import("node-fetch")` at runtime,
     // which the Windows `deno compile` binary fails to resolve.
-    fetchImplementation: createDebugFetch(fetch),
+    fetchImplementation: createReadOnlyFetch(createDebugFetch(fetch)),
     headers: {
       Authorization: `Bearer ${accessToken}`,
     },

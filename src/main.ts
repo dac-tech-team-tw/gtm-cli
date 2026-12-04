@@ -32,7 +32,19 @@ import {
   upgradeCommand,
   agentCommand,
 } from "./commands/mod.ts";
-import { printBanner, checkForUpdate, getUpgradeCommand, setVerbose, handleError } from "./utils/mod.ts";
+import {
+  printBanner,
+  checkForUpdate,
+  getUpgradeCommand,
+  setVerbose,
+  handleError,
+  assertWritableCommand,
+  resolveCommandPathFromArgs,
+  resolveReadOnlyState,
+  setReadOnlyState,
+  type CommandTreeNode,
+} from "./utils/mod.ts";
+import { loadConfig } from "./config/store.ts";
 
 // ANSI colors
 const YELLOW = "\x1b[33m";
@@ -86,7 +98,23 @@ const main = new Command()
       return val;
     },
   })
+  .globalOption("--read-only", "Block all mutating GTM API operations")
   .globalOption("--no-color", "Disable colored output")
+  .globalAction(async function (options) {
+    const config = await loadConfig();
+    const state = resolveReadOnlyState({
+      cliFlag: options.readOnly === true,
+      envValue: Deno.env.get("GTM_READ_ONLY"),
+      configValue: config.readOnly,
+    });
+    setReadOnlyState(state);
+
+    const commandPath = resolveCommandPathFromArgs(
+      this as unknown as CommandTreeNode,
+      this.getRawArgs()
+    );
+    assertWritableCommand(commandPath, state);
+  })
   // Default action shows banner and help
   .action(function (options) {
     if (!options.quiet) {

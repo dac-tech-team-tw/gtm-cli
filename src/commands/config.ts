@@ -12,6 +12,7 @@ import {
 } from "../config/store.ts";
 import { getTagManagerClient } from "../api/mod.ts";
 import { error, info, output, success } from "../utils/mod.ts";
+import { parseReadOnlyConfigValue } from "../utils/read-only.ts";
 
 type ConfigKey = keyof UserConfig;
 
@@ -20,6 +21,7 @@ const VALID_KEYS: ConfigKey[] = [
   "defaultContainerId",
   "defaultWorkspaceId",
   "outputFormat",
+  "readOnly",
 ];
 
 export const configCommand = new Command()
@@ -73,7 +75,14 @@ export const configCommand = new Command()
         Deno.exit(1);
       }
 
-      await setConfigValue(key as ConfigKey, value);
+      if (key === "readOnly") {
+        const boolVal = parseReadOnlyConfigValue(value);
+        await setConfigValue("readOnly", boolVal);
+        success(`Set ${key} = ${boolVal}`);
+        return;
+      }
+
+      await setConfigValue(key as ConfigKey, value as UserConfig[ConfigKey]);
       success(`Set ${key} = ${value}`);
     } catch (err) {
       error(`Failed to set config: ${err instanceof Error ? err.message : String(err)}`);
