@@ -3,8 +3,8 @@
  * Handles storing and retrieving OAuth tokens locally
  */
 
-import { ensureDir } from "@std/fs";
-import { getConfigDir, getCredentialsPath } from "../config/constants.ts";
+import { getCredentialsPath } from "../config/constants.ts";
+import { writeFileAtomically } from "../utils/auth-persist.ts";
 
 export interface StoredCredentials {
   accessToken: string;
@@ -18,25 +18,12 @@ export interface StoredCredentials {
 }
 
 /**
- * Ensure the config directory exists
- */
-async function ensureCredentialsDir(): Promise<void> {
-  const configDir = getConfigDir();
-  await ensureDir(configDir);
-}
-
-/**
- * Save credentials to disk
+ * Save credentials to disk atomically with 0600 permissions (on Unix)
  */
 export async function saveCredentials(credentials: StoredCredentials): Promise<void> {
-  await ensureCredentialsDir();
   const credentialsPath = getCredentialsPath();
-  await Deno.writeTextFile(credentialsPath, JSON.stringify(credentials, null, 2));
-
-  // Set restrictive permissions on Unix systems
-  if (Deno.build.os !== "windows") {
-    await Deno.chmod(credentialsPath, 0o600);
-  }
+  const encoded = new TextEncoder().encode(JSON.stringify(credentials, null, 2));
+  await writeFileAtomically(credentialsPath, encoded);
 }
 
 /**

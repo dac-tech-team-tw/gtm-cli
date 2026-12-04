@@ -75,6 +75,10 @@ export function getCredentialsPath(): string {
   return `${getConfigDir()}/credentials.json`;
 }
 
+export function getAuthMethodPath(): string {
+  return `${getConfigDir()}/auth-method.json`;
+}
+
 export function getConfigPath(): string {
   return `${getConfigDir()}/config.json`;
 }

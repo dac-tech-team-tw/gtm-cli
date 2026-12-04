@@ -4,6 +4,8 @@
  */
 
 import {
+  getAuthMethodPath,
+  getCredentialsPath,
   GOOGLE_AUTH_URL,
   GOOGLE_CLIENT_ID,
   GOOGLE_CLIENT_SECRET,
@@ -15,6 +17,7 @@ import {
   OAUTH_REDIRECT_URI,
   OAUTH_SCOPES,
 } from "../config/constants.ts";
+import { commitOAuthCredentials } from "../utils/auth-persist.ts";
 import {
   deleteCredentials,
   loadCredentials,
@@ -268,8 +271,12 @@ export async function login(): Promise<StoredCredentials> {
     userId: userInfo.id,
   };
 
-  // Save credentials
-  await saveCredentials(credentials);
+  // Atomically save credentials and clear any saved service-account auth method
+  await commitOAuthCredentials(
+    getCredentialsPath(),
+    getAuthMethodPath(),
+    JSON.stringify(credentials, null, 2),
+  );
 
   return credentials;
 }
@@ -404,7 +411,7 @@ function getSuccessHtml(): string {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Authentication Successful – GTM CLI</title>
+  <title>Authorization Received – GTM CLI</title>
   <style>
     * {
       margin: 0;
@@ -495,8 +502,8 @@ function getSuccessHtml(): string {
       </svg>
     </div>
     <div class="brand">GTM CLI</div>
-    <h1>Authentication Successful</h1>
-    <p class="message">You're all set! You can close this window and return to your terminal.</p>
+    <h1>Authorization Received</h1>
+    <p class="message">Authorization code received. You can close this window and return to your terminal to confirm sign-in.</p>
     <div class="hint">gtm accounts list</div>
   </div>
 </body>

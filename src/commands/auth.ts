@@ -42,9 +42,14 @@ export const authCommand = new Command()
 
       // OAuth authentication (default)
       const credentials = await login();
-      await clearAuthMethod();
       success(`Successfully authenticated as ${credentials.userEmail}`);
-      info("You can now use GTM CLI to manage your Tag Manager resources.");
+      if (Deno.env.get("GOOGLE_APPLICATION_CREDENTIALS")) {
+        warn(
+          "GOOGLE_APPLICATION_CREDENTIALS is set and takes precedence over OAuth credentials. Unset it to use this OAuth session."
+        );
+      } else {
+        info("You can now use GTM CLI to manage your Tag Manager resources.");
+      }
     } catch (err) {
       error(
         `Authentication failed: ${err instanceof Error ? err.message : String(err)}`
