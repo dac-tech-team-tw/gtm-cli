@@ -541,4 +541,44 @@ Deno.test("fetchFolderEntities and parseFolderEntitiesCommandArgs filter by --mo
   assert.deepEqual(res.tag.map((t) => t.tagId), ["2"]);
   assert.deepEqual(res.trigger.map((t) => t.triggerId), ["3"]);
   assert.deepEqual(res.variable, []);
+
+  // Also verify fallback path (403 -> folders.get -> paginated lists) applies modifiedSinceMs
+  const fallbackApi: FolderEntitiesApi = {
+    entities: () => Promise.reject(makeHttpError(403, "Not found or permission denied.")),
+    getFolder: () => Promise.resolve({ data: { folderId: "42", name: "Team A" } }),
+    listTags: () =>
+      Promise.resolve({
+        data: {
+          tag: [
+            { tagId: "1", name: "Old", parentFolderId: "42", fingerprint: String(cutoff - 1) },
+            { tagId: "2", name: "Exact", parentFolderId: "42", fingerprint: String(cutoff) },
+            { tagId: "3", name: "OtherFolder", parentFolderId: "99", fingerprint: String(cutoff + 10) },
+          ],
+        },
+      }),
+    listTriggers: () =>
+      Promise.resolve({
+        data: {
+          trigger: [
+            { triggerId: "10", name: "NewTr", parentFolderId: "42", fingerprint: String(cutoff + 5) },
+          ],
+        },
+      }),
+    listVariables: () =>
+      Promise.resolve({
+        data: {
+          variable: [{ variableId: "20", name: "NoFP", parentFolderId: "42" }],
+        },
+      }),
+  };
+
+  const fallbackRes = await fetchFolderEntities(
+    fallbackApi,
+    "accounts/1/containers/2/workspaces/3/folders/42",
+    "42",
+    { modifiedSinceMs: cutoff }
+  );
+  assert.deepEqual(fallbackRes.tag.map((t) => t.tagId), ["2"]);
+  assert.deepEqual(fallbackRes.trigger.map((t) => t.triggerId), ["10"]);
+  assert.deepEqual(fallbackRes.variable, []);
 });

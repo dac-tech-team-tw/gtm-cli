@@ -22,16 +22,23 @@ Deno.test("parseFingerprintMs parses valid positive millisecond strings and reje
   assert.equal(parseFingerprintMs(undefined), null);
 });
 
-Deno.test("formatLocalDateTime and formatLocalIsoDateTime format local wall-clock time consistently", () => {
-  const localNoon = new Date(2026, 10, 23, 14, 5, 9, 0).getTime();
-  assert.equal(formatLocalDateTime(localNoon), "2026-11-23 14:05:09");
+Deno.test("formatLocalDateTime and formatLocalIsoDateTime preserve milliseconds for exact round-trip", () => {
+  const localWithMillis = new Date(2026, 10, 23, 14, 5, 9, 984).getTime();
+  assert.equal(formatLocalDateTime(localWithMillis), "2026-11-23 14:05:09");
 
-  const iso = formatLocalIsoDateTime(localNoon);
-  assert.ok(iso.startsWith("2026-11-23T14:05:09"));
-  assert.equal(Date.parse(iso), localNoon);
+  const iso = formatLocalIsoDateTime(localWithMillis);
+  assert.ok(iso.startsWith("2026-11-23T14:05:09.984"));
+  assert.equal(Date.parse(iso), localWithMillis);
+  assert.equal(parseModifiedSince(iso), localWithMillis);
 
-  assert.equal(formatFingerprintTable(String(localNoon)), "2026-11-23 14:05:09");
-  assert.equal(formatFingerprintIso(String(localNoon)), iso);
+  // Non-whole-second fingerprint round-trips losslessly through JSON modified -> --modified-since
+  const fpMs = 1796285286984;
+  const fpIso = formatFingerprintIso(String(fpMs))!;
+  assert.equal(parseModifiedSince(fpIso), fpMs);
+  assert.equal(isModifiedSince(String(fpMs - 1), parseModifiedSince(fpIso)), false);
+  assert.equal(isModifiedSince(String(fpMs), parseModifiedSince(fpIso)), true);
+
+  assert.equal(formatFingerprintTable(String(localWithMillis)), "2026-11-23 14:05:09");
   assert.equal(formatFingerprintTable("invalid"), "");
   assert.equal(formatFingerprintIso("invalid"), undefined);
 });
@@ -58,6 +65,24 @@ Deno.test("parseModifiedSince parses local dates, local datetimes, and ISO-8601 
   assert.throws(() => parseModifiedSince("2026-13-01"), /Invalid --modified-since/);
   assert.throws(() => parseModifiedSince("2026-11-23T25:00:00"), /Invalid --modified-since/);
   assert.throws(() => parseModifiedSince("2026-11-23T00:00:00+25:00"), /Invalid --modified-since/);
+
+  // DST spring-forward gap check (active when run under a DST timezone like TZ=America/New_York)
+  const probeSpringGap = new Date(2026, 2, 8, 2, 30, 0, 0);
+  if (probeSpringGap.getHours() !== 2 || probeSpringGap.getDate() !== 8) {
+    assert.throws(
+      () => parseModifiedSince("2026-03-08T02:30:00"),
+      /does not exist in the local timezone/
+    );
+  }
+
+  // Skipped local date check (active when run under TZ=Pacific/Apia)
+  const probeSkippedDate = new Date(2011, 11, 30, 0, 0, 0, 0);
+  if (probeSkippedDate.getDate() !== 30) {
+    assert.throws(
+      () => parseModifiedSince("2011-12-30"),
+      /does not exist in the local timezone/
+    );
+  }
 });
 
 Deno.test("isModifiedSince is inclusive and excludes missing/invalid fingerprints", () => {

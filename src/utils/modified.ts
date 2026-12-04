@@ -16,6 +16,10 @@ function pad2(n: number): string {
   return String(n).padStart(2, "0");
 }
 
+function pad3(n: number): string {
+  return String(n).padStart(3, "0");
+}
+
 function isValidCalendarDateTime(
   year: number,
   month: number,
@@ -73,14 +77,15 @@ export function formatLocalDateTime(ms: number): string {
 }
 
 /**
- * Format epoch milliseconds as local ISO-8601 with explicit timezone offset
- * (e.g. `2026-12-03T16:08:06+08:00`, or `...Z` when local offset is 0).
+ * Format epoch milliseconds as local ISO-8601 with milliseconds and explicit timezone offset
+ * (e.g. `2026-12-03T16:08:06.984+08:00`, or `...Z` when local offset is 0).
+ * Preserves millisecond precision so JSON `modified` can round-trip into `--modified-since`.
  */
 export function formatLocalIsoDateTime(ms: number): string {
   const d = new Date(ms);
   const base =
     `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T` +
-    `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+    `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}.${pad3(d.getMilliseconds())}`;
 
   const offsetMinutes = -d.getTimezoneOffset();
   if (offsetMinutes === 0) {
@@ -110,12 +115,42 @@ export function formatFingerprintIso(fingerprint?: string | null): string | unde
   return ms === null ? undefined : formatLocalIsoDateTime(ms);
 }
 
+function buildValidatedLocalTimestamp(
+  input: string,
+  year: number,
+  month: number,
+  day: number,
+  hour: number,
+  minute: number,
+  second: number,
+  millis: number
+): number {
+  const d = new Date(year, month - 1, day, hour, minute, second, millis);
+  if (
+    Number.isNaN(d.getTime()) ||
+    d.getFullYear() !== year ||
+    d.getMonth() !== month - 1 ||
+    d.getDate() !== day ||
+    d.getHours() !== hour ||
+    d.getMinutes() !== minute ||
+    d.getSeconds() !== second ||
+    d.getMilliseconds() !== millis
+  ) {
+    throw new Error(
+      `Invalid --modified-since local date/time: ${JSON.stringify(input)} does not exist in the local timezone (DST/timezone transition). Specify an explicit timezone offset.`
+    );
+  }
+  return d.getTime();
+}
+
 /**
  * Parse a `--modified-since` CLI value into epoch milliseconds.
  *
  * Accepted formats:
  * - `YYYY-MM-DD` (interpreted as local midnight `00:00:00.000`)
- * - `YYYY-MM-DD HH:mm[:ss[.sss]]` or `YYYY-MM-DDTHH:mm[:ss[.sss]]` (local timezone)
+ * - `YYYY-MM-DD HH:mm[:ss[.sss]]` or `YYYY-MM-DDTHH:mm[:ss[.sss]]` (local timezone;
+ *   nonexistent DST spring-forward / skipped-date wall-clock times are rejected; for
+ *   ambiguous fall-back repeated times, pass an explicit `±HH:MM` or `Z` offset)
  * - ISO-8601 datetime with explicit `Z` or `±HH:MM` offset
  */
 export function parseModifiedSince(input: string): number {
@@ -136,7 +171,7 @@ export function parseModifiedSince(input: string): number {
         `Invalid --modified-since date: ${JSON.stringify(input)}. Please provide a valid calendar date.`
       );
     }
-    return new Date(year, month - 1, day, 0, 0, 0, 0).getTime();
+    return buildValidatedLocalTimestamp(input, year, month, day, 0, 0, 0, 0);
   }
 
   const localDt = trimmed.match(LOCAL_DATETIME_PATTERN);
@@ -153,7 +188,7 @@ export function parseModifiedSince(input: string): number {
         `Invalid --modified-since date/time: ${JSON.stringify(input)}. Please provide a valid calendar date/time.`
       );
     }
-    return new Date(year, month - 1, day, hour, minute, second, millis).getTime();
+    return buildValidatedLocalTimestamp(input, year, month, day, hour, minute, second, millis);
   }
 
   const tzDt = trimmed.match(TZ_DATETIME_PATTERN);
