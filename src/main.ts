@@ -31,6 +31,8 @@ import {
   userPermissionsCommand,
   upgradeCommand,
   agentCommand,
+  exportCommand,
+  diffCommand,
 } from "./commands/mod.ts";
 import {
   printBanner,
@@ -174,7 +176,10 @@ const main = new Command()
   // Upgrade command
   .command("upgrade", upgradeCommand)
   // Agent resources (for AI/LLM integration)
-  .command("agent", agentCommand);
+  .command("agent", agentCommand)
+  // Audit snapshot export & offline diff
+  .command("export", exportCommand)
+  .command("diff", diffCommand);
 
 // Run CLI
 if (import.meta.main) {

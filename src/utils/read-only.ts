@@ -22,7 +22,7 @@ export class ReadOnlyError extends Error {
 let currentReadOnlyState: ReadOnlyState = { enabled: false, source: "default" };
 
 // Local CLI commands that are never GTM container mutations
-const LOCAL_CLI_COMMANDS = new Set(["auth", "config", "upgrade", "agent"]);
+const LOCAL_CLI_COMMANDS = new Set(["auth", "config", "upgrade", "agent", "diff"]);
 
 // Mutating subcommand names on GTM resource commands
 export const MUTATING_SUBCOMMANDS = new Set([
