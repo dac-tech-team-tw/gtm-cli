@@ -14,6 +14,9 @@ export interface UserConfig {
   // Output preferences
   outputFormat?: "json" | "table" | "compact";
 
+  // Safety mode: block all mutating GTM operations when true
+  readOnly?: boolean;
+
   // Last used values (for convenience)
   lastAccountId?: string;
   lastContainerId?: string;
