@@ -4,6 +4,8 @@
 
 import type { Folder, FolderEntities, Tag, Trigger, Variable } from "../api/client.ts";
 import { getHttpStatus, isQuotaOrRateLimitError } from "./errors.ts";
+import { scanRawCliArgs } from "./filter.ts";
+import { formatFingerprintTable, isModifiedSince, parseModifiedSince } from "./modified.ts";
 
 export type FolderEntityKind = "tag" | "trigger" | "variable";
 
@@ -36,6 +38,7 @@ export interface FolderEntityRow {
   name: string;
   type: string;
   fingerprint: string;
+  modified: string;
 }
 
 export interface FolderEntitiesApi {
@@ -180,6 +183,7 @@ export function flattenFolderEntities(
         name: tag.name ?? "",
         type: tag.type ?? "",
         fingerprint: tag.fingerprint ?? "",
+        modified: formatFingerprintTable(tag.fingerprint),
       });
     }
   }
@@ -192,6 +196,7 @@ export function flattenFolderEntities(
         name: trigger.name ?? "",
         type: trigger.type ?? "",
         fingerprint: trigger.fingerprint ?? "",
+        modified: formatFingerprintTable(trigger.fingerprint),
       });
     }
   }
@@ -204,6 +209,7 @@ export function flattenFolderEntities(
         name: variable.name ?? "",
         type: variable.type ?? "",
         fingerprint: variable.fingerprint ?? "",
+        modified: formatFingerprintTable(variable.fingerprint),
       });
     }
   }
@@ -255,16 +261,82 @@ async function collectPages<T>(
  * errors), verifies the folder exists via `folders.get` and falls back to listing workspace
  * tags/triggers/variables filtered by `parentFolderId` (only querying requested `kinds`).
  */
+const FOLDER_ENTITIES_LONG_VALUE_FLAGS = new Set([
+  "account-id",
+  "container-id",
+  "workspace-id",
+  "folder-id",
+  "kind",
+  "modified-since",
+  "output",
+]);
+const FOLDER_ENTITIES_SHORT_VALUE_FLAGS = new Set(["a", "c", "w", "o"]);
+
+/**
+ * Single-pass CLI argument parser for `folders entities`, aligning with Cliffy's
+ * flag normalization and rejecting explicit empty or duplicate `-o` / `--modified-since`.
+ */
+export function parseFolderEntitiesCommandArgs(
+  rawArgs: string[],
+  parsed: { output: string; kind?: string[]; modifiedSince?: string }
+): {
+  format: "json" | "table" | "compact";
+  kinds: Set<FolderEntityKind>;
+  modifiedSinceMs: number | null;
+} {
+  const seen = scanRawCliArgs(
+    rawArgs,
+    FOLDER_ENTITIES_LONG_VALUE_FLAGS,
+    FOLDER_ENTITIES_SHORT_VALUE_FLAGS
+  );
+
+  const outputValues = seen.get("output");
+  let format: "json" | "table" | "compact";
+  if (outputValues && outputValues.length > 0) {
+    for (const val of outputValues) {
+      parseFolderEntitiesOutputFormat(val);
+    }
+    if (outputValues.length > 1) {
+      throw new Error('Duplicate option "--output" specified multiple times.');
+    }
+    format = parseFolderEntitiesOutputFormat(outputValues[0]);
+  } else {
+    format = parseFolderEntitiesOutputFormat(parsed.output);
+  }
+
+  const kinds = parseFolderEntityKinds(seen.has("kind") ? seen.get("kind") : parsed.kind);
+
+  const modifiedSinceValues = seen.get("modified-since");
+  let modifiedSinceMs: number | null = null;
+  if (modifiedSinceValues && modifiedSinceValues.length > 0) {
+    for (const val of modifiedSinceValues) {
+      parseModifiedSince(val);
+    }
+    if (modifiedSinceValues.length > 1) {
+      throw new Error('Duplicate option "--modified-since" specified multiple times.');
+    }
+    modifiedSinceMs = parseModifiedSince(modifiedSinceValues[0]);
+  } else if (parsed.modifiedSince !== undefined) {
+    modifiedSinceMs = parseModifiedSince(parsed.modifiedSince);
+  }
+
+  return { format, kinds, modifiedSinceMs };
+}
+
 export async function fetchFolderEntities(
   api: FolderEntitiesApi,
   folderPath: string,
   folderId: string,
   options?: {
     kinds?: Set<FolderEntityKind>;
+    modifiedSinceMs?: number | null;
     onFallback?: (status: number | undefined) => void;
   }
 ): Promise<FolderEntitiesResult> {
   const kinds = options?.kinds ?? new Set(ALL_FOLDER_ENTITY_KINDS);
+  const modifiedSinceMs = options?.modifiedSinceMs ?? null;
+  const matchesTime = (fp?: string | null) =>
+    modifiedSinceMs === null || isModifiedSince(fp, modifiedSinceMs);
   const result: FolderEntitiesResult = {
     tag: [],
     trigger: [],
@@ -282,9 +354,15 @@ export async function fetchFolderEntities(
         pageToken,
       });
       const data = response.data || {};
-      if (kinds.has("tag") && data.tag) result.tag.push(...data.tag);
-      if (kinds.has("trigger") && data.trigger) result.trigger.push(...data.trigger);
-      if (kinds.has("variable") && data.variable) result.variable.push(...data.variable);
+      if (kinds.has("tag") && data.tag) {
+        result.tag.push(...data.tag.filter((t) => matchesTime(t.fingerprint)));
+      }
+      if (kinds.has("trigger") && data.trigger) {
+        result.trigger.push(...data.trigger.filter((t) => matchesTime(t.fingerprint)));
+      }
+      if (kinds.has("variable") && data.variable) {
+        result.variable.push(...data.variable.filter((v) => matchesTime(v.fingerprint)));
+      }
 
       const nextToken = data.nextPageToken || undefined;
       if (nextToken) {
@@ -324,9 +402,13 @@ export async function fetchFolderEntities(
     ]);
 
     return {
-      tag: allTags.filter((t) => t.parentFolderId === folderId),
-      trigger: allTriggers.filter((t) => t.parentFolderId === folderId),
-      variable: allVariables.filter((v) => v.parentFolderId === folderId),
+      tag: allTags.filter((t) => t.parentFolderId === folderId && matchesTime(t.fingerprint)),
+      trigger: allTriggers.filter(
+        (t) => t.parentFolderId === folderId && matchesTime(t.fingerprint)
+      ),
+      variable: allVariables.filter(
+        (v) => v.parentFolderId === folderId && matchesTime(v.fingerprint)
+      ),
     };
   }
 }

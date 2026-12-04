@@ -4,6 +4,7 @@
 
 import { Table } from "@cliffy/table";
 import { colors } from "@cliffy/ansi/colors";
+import { attachModifiedForJson, formatFingerprintTable } from "./modified.ts";
 
 export type OutputFormat = "json" | "table" | "compact";
 
@@ -43,7 +44,7 @@ export function output(
 ): void {
   switch (format) {
     case "json":
-      console.log(JSON.stringify(data, null, 2));
+      console.log(JSON.stringify(attachModifiedForJson(data), null, 2));
       break;
 
     case "compact":
@@ -107,7 +108,12 @@ function outputTable(data: unknown[], columns?: string[], headers?: string[]): v
   // Build table rows
   const rows = data.map((item) => {
     const record = item as Record<string, unknown>;
-    return cols.map((col) => formatValue(record[col]));
+    return cols.map((col) => {
+      if (col === "modified" && record[col] === undefined) {
+        return formatFingerprintTable(record.fingerprint as string | null | undefined);
+      }
+      return formatValue(record[col]);
+    });
   });
 
   // Create and render table
@@ -124,10 +130,17 @@ function outputTable(data: unknown[], columns?: string[], headers?: string[]): v
  */
 function outputObject(data: Record<string, unknown>): void {
   const table = new Table();
+  const hasExplicitModified = data.modified !== undefined && data.modified !== null;
 
   for (const [key, value] of Object.entries(data)) {
     if (value !== undefined && value !== null) {
       table.push([colors.bold(formatHeader(key)), formatValue(value)]);
+      if (key === "fingerprint" && !hasExplicitModified && typeof value === "string") {
+        const modified = formatFingerprintTable(value);
+        if (modified) {
+          table.push([colors.bold("Modified"), modified]);
+        }
+      }
     }
   }
 
@@ -180,7 +193,7 @@ function getDefaultColumns(item: Record<string, unknown>): string[] {
   }
 
   if ("fingerprint" in item) {
-    columns.push("fingerprint");
+    columns.push("modified");
   }
 
   return columns;

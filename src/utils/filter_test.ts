@@ -267,3 +267,48 @@ Deno.test("Cliffy integration: parseListCommandArgs stays aligned with Cliffy fl
   assert.equal(trailingSpace.filters.namePatterns[0].test("Foo bar"), true);
   assert.equal(trailingSpace.filters.namePatterns[0].test("Foobar"), false);
 });
+
+Deno.test("parseListCommandArgs and applyResourceFilters support --modified-since validation and filtering", () => {
+  const cutoff = new Date(2026, 10, 23, 0, 0, 0, 0).getTime();
+  const resolved = parseListCommandArgs(
+    ["--modified-since", "2026-11-23", "-o", "table"],
+    { output: "table", modifiedSince: "2026-11-23" }
+  );
+  assert.equal(resolved.filters.modifiedSinceMs, cutoff);
+
+  const items = [
+    { id: "old", name: "Old", fingerprint: String(cutoff - 5000) },
+    { id: "exact", name: "Exact", fingerprint: String(cutoff) },
+    { id: "new", name: "New", fingerprint: String(cutoff + 5000) },
+    { id: "missing", name: "Missing" },
+  ];
+  assert.deepEqual(
+    applyResourceFilters(items, resolved.filters, null).map((i) => i.id),
+    ["exact", "new"]
+  );
+
+  assert.throws(
+    () =>
+      parseListCommandArgs(
+        ["--modified-since=", "--modified-since=2026-11-23"],
+        { output: "table", modifiedSince: "2026-11-23" }
+      ),
+    /Invalid --modified-since/
+  );
+  assert.throws(
+    () =>
+      parseListCommandArgs(
+        ["--modified-since", "2026-11-23", "--modified-since", "2026-11-24"],
+        { output: "table", modifiedSince: "2026-11-24" }
+      ),
+    /Duplicate option "--modified-since"/
+  );
+  assert.throws(
+    () =>
+      parseListCommandArgs(
+        ["--modified-since", "2026-02-30"],
+        { output: "table", modifiedSince: "2026-02-30" }
+      ),
+    /Invalid --modified-since/
+  );
+});

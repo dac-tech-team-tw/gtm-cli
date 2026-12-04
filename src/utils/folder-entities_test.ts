@@ -5,10 +5,12 @@ import {
   fetchFolderEntities,
   flattenFolderEntities,
   formatFolderEntitiesCompact,
+  parseFolderEntitiesCommandArgs,
   parseFolderEntitiesOutputFormat,
   parseFolderEntityKinds,
   type FolderEntitiesApi,
 } from "./folder-entities.ts";
+import { formatFingerprintTable } from "./modified.ts";
 
 function makeHttpError(status: number, message: string, reason?: string): Error {
   return Object.assign(new Error(message), {
@@ -382,9 +384,30 @@ Deno.test("flattenFolderEntities and formatFolderEntitiesCompact produce summary
 
   const allRows = flattenFolderEntities(entities);
   assert.deepEqual(allRows, [
-    { entity: "tag", id: "980", name: "[JSO]FB-BaseCode-MA廣告", type: "html", fingerprint: "1001" },
-    { entity: "trigger", id: "594", name: "[JSO]Scroll", type: "scrollDepth", fingerprint: "1002" },
-    { entity: "variable", id: "12", name: "GA4 ID", type: "c", fingerprint: "1003" },
+    {
+      entity: "tag",
+      id: "980",
+      name: "[JSO]FB-BaseCode-MA廣告",
+      type: "html",
+      fingerprint: "1001",
+      modified: formatFingerprintTable("1001"),
+    },
+    {
+      entity: "trigger",
+      id: "594",
+      name: "[JSO]Scroll",
+      type: "scrollDepth",
+      fingerprint: "1002",
+      modified: formatFingerprintTable("1002"),
+    },
+    {
+      entity: "variable",
+      id: "12",
+      name: "GA4 ID",
+      type: "c",
+      fingerprint: "1003",
+      modified: formatFingerprintTable("1003"),
+    },
   ]);
 
   assert.deepEqual(formatFolderEntitiesCompact(allRows), [
@@ -463,4 +486,59 @@ Deno.test("fetchFolderEntities respects kinds in both main and fallback paths wi
   assert.equal(listTagsCalls, 1);
   assert.equal(listTriggersCalls, 0);
   assert.equal(listVariablesCalls, 0);
+});
+
+Deno.test("fetchFolderEntities and parseFolderEntitiesCommandArgs filter by --modified-since and validate args", async () => {
+  const cutoff = new Date(2026, 10, 23, 0, 0, 0, 0).getTime();
+  const parsed = parseFolderEntitiesCommandArgs(
+    ["--folder-id", "42", "--modified-since", "2026-11-23", "-o", "table"],
+    { output: "table", modifiedSince: "2026-11-23" }
+  );
+  assert.equal(parsed.format, "table");
+  assert.equal(parsed.modifiedSinceMs, cutoff);
+
+  assert.throws(
+    () =>
+      parseFolderEntitiesCommandArgs(
+        ["--modified-since=", "--modified-since=2026-11-23"],
+        { output: "table", modifiedSince: "2026-11-23" }
+      ),
+    /Invalid --modified-since/
+  );
+  assert.throws(
+    () =>
+      parseFolderEntitiesCommandArgs(
+        ["--modified-since", "2026-11-23", "--modified-since", "2026-11-24"],
+        { output: "table", modifiedSince: "2026-11-24" }
+      ),
+    /Duplicate option "--modified-since"/
+  );
+
+  const api: FolderEntitiesApi = {
+    entities: () =>
+      Promise.resolve({
+        data: {
+          tag: [
+            { tagId: "1", name: "Old", fingerprint: String(cutoff - 1000) },
+            { tagId: "2", name: "New", fingerprint: String(cutoff + 1000) },
+          ],
+          trigger: [{ triggerId: "3", name: "Exact", fingerprint: String(cutoff) }],
+          variable: [{ variableId: "4", name: "NoFP" }],
+        },
+      }),
+    getFolder: () => Promise.reject(new Error("should not call getFolder")),
+    listTags: () => Promise.reject(new Error("should not call listTags")),
+    listTriggers: () => Promise.reject(new Error("should not call listTriggers")),
+    listVariables: () => Promise.reject(new Error("should not call listVariables")),
+  };
+
+  const res = await fetchFolderEntities(
+    api,
+    "accounts/1/containers/2/workspaces/3/folders/42",
+    "42",
+    { modifiedSinceMs: cutoff }
+  );
+  assert.deepEqual(res.tag.map((t) => t.tagId), ["2"]);
+  assert.deepEqual(res.trigger.map((t) => t.triggerId), ["3"]);
+  assert.deepEqual(res.variable, []);
 });

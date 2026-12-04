@@ -44,6 +44,10 @@ export const triggersCommand = new Command()
   .option("--type <type:string>", "Filter by trigger type (exact, case-insensitive; repeatable)", {
     collect: true,
   })
+  .option(
+    "--modified-since <date:string>",
+    "Filter by last modified time (YYYY-MM-DD or ISO-8601, inclusive)"
+  )
   .option("-o, --output <format:string>", "Output format (json, table, compact)", {
     default: "table",
   })
@@ -82,8 +86,8 @@ export const triggersCommand = new Command()
       );
 
       output(triggers, format, {
-        columns: ["triggerId", "name", "type", "fingerprint"],
-        headers: ["Trigger ID", "Name", "Type", "Fingerprint"],
+        columns: ["triggerId", "name", "type", "modified"],
+        headers: ["Trigger ID", "Name", "Type", "Modified"],
       });
     } catch (err) {
       handleError(err);

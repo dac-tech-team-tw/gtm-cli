@@ -44,6 +44,10 @@ export const variablesCommand = new Command()
   .option("--type <type:string>", "Filter by variable type (exact, case-insensitive; repeatable)", {
     collect: true,
   })
+  .option(
+    "--modified-since <date:string>",
+    "Filter by last modified time (YYYY-MM-DD or ISO-8601, inclusive)"
+  )
   .option("-o, --output <format:string>", "Output format (json, table, compact)", {
     default: "table",
   })
@@ -82,8 +86,8 @@ export const variablesCommand = new Command()
       );
 
       output(variables, format, {
-        columns: ["variableId", "name", "type", "fingerprint"],
-        headers: ["Variable ID", "Name", "Type", "Fingerprint"],
+        columns: ["variableId", "name", "type", "modified"],
+        headers: ["Variable ID", "Name", "Type", "Modified"],
       });
     } catch (err) {
       handleError(err);
