@@ -127,9 +127,25 @@ export const exportCommand = new Command()
         if (dir && dir !== ".") {
           await ensureDir(dir);
         }
+        let existingMode: number | null = null;
+        try {
+          const stat = await Deno.stat(parsed.outputFile);
+          existingMode = stat.mode !== null ? stat.mode & 0o777 : null;
+        } catch (statErr) {
+          if (!(statErr instanceof Deno.errors.NotFound)) {
+            throw statErr;
+          }
+        }
         const tmpFile = `${parsed.outputFile}.tmp.${crypto.randomUUID()}`;
         try {
-          await Deno.writeTextFile(tmpFile, json);
+          await Deno.writeTextFile(
+            tmpFile,
+            json,
+            existingMode !== null ? { mode: existingMode } : undefined,
+          );
+          if (existingMode !== null && Deno.build.os !== "windows") {
+            await Deno.chmod(tmpFile, existingMode);
+          }
           await Deno.rename(tmpFile, parsed.outputFile);
         } catch (writeErr) {
           await Deno.remove(tmpFile).catch(() => {});

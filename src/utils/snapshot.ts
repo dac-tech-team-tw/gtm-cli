@@ -517,42 +517,38 @@ export function parseSnapshotJson(text: string, sourceLabel: string): SnapshotDo
   validateResourceArray(parsed.triggers, "triggers", "triggerId", sourceLabel);
   validateResourceArray(parsed.variables, "variables", "variableId", sourceLabel);
 
-  if (parsed.referencedTriggers !== undefined) {
-    validateResourceArray(
-      parsed.referencedTriggers,
-      "referencedTriggers",
-      "triggerId",
-      sourceLabel,
-    );
-    const refs = parsed.referencedTriggers as Array<Record<string, unknown>>;
-    for (let i = 0; i < refs.length; i++) {
-      if (typeof refs[i].name !== "string") {
-        throw new Error(
-          `Invalid snapshot ${
-            JSON.stringify(sourceLabel)
-          }: "referencedTriggers[${i}].name" must be a string.`,
-        );
-      }
-    }
-  }
-
-  if (parsed.referencedBuiltInVariables !== undefined) {
-    if (!Array.isArray(parsed.referencedBuiltInVariables)) {
+  validateResourceArray(
+    parsed.referencedTriggers,
+    "referencedTriggers",
+    "triggerId",
+    sourceLabel,
+  );
+  const refs = parsed.referencedTriggers as Array<Record<string, unknown>>;
+  for (let i = 0; i < refs.length; i++) {
+    if (typeof refs[i].name !== "string") {
       throw new Error(
         `Invalid snapshot ${
           JSON.stringify(sourceLabel)
-        }: "referencedBuiltInVariables" must be an array of strings.`,
+        }: "referencedTriggers[${i}].name" must be a string.`,
       );
     }
-    for (let i = 0; i < parsed.referencedBuiltInVariables.length; i++) {
-      const item = parsed.referencedBuiltInVariables[i];
-      if (typeof item !== "string" || !item.trim()) {
-        throw new Error(
-          `Invalid snapshot ${
-            JSON.stringify(sourceLabel)
-          }: "referencedBuiltInVariables[${i}]" must be a non-empty string.`,
-        );
-      }
+  }
+
+  if (!Array.isArray(parsed.referencedBuiltInVariables)) {
+    throw new Error(
+      `Invalid snapshot ${
+        JSON.stringify(sourceLabel)
+      }: "referencedBuiltInVariables" must be an array of strings.`,
+    );
+  }
+  for (let i = 0; i < parsed.referencedBuiltInVariables.length; i++) {
+    const item = parsed.referencedBuiltInVariables[i];
+    if (typeof item !== "string" || !item.trim()) {
+      throw new Error(
+        `Invalid snapshot ${
+          JSON.stringify(sourceLabel)
+        }: "referencedBuiltInVariables[${i}]" must be a non-empty string.`,
+      );
     }
   }
 

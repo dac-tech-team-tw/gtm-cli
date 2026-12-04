@@ -318,6 +318,18 @@ Deno.test("parseSnapshotJson rejects duplicate IDs, missing IDs, and malformed r
       ),
     /biv\.json.*referencedBuiltInVariables.*array of strings/,
   );
+
+  // Missing referencedTriggers or referencedBuiltInVariables must be rejected
+  const { referencedTriggers: _rt, ...withoutRefTriggers } = base;
+  assert.throws(
+    () => parseSnapshotJson(JSON.stringify(withoutRefTriggers), "no-rt.json"),
+    /no-rt\.json.*"referencedTriggers" must be an array/,
+  );
+  const { referencedBuiltInVariables: _rb, ...withoutRefBiv } = base;
+  assert.throws(
+    () => parseSnapshotJson(JSON.stringify(withoutRefBiv), "no-rb.json"),
+    /no-rb\.json.*"referencedBuiltInVariables" must be an array/,
+  );
 });
 
 Deno.test("diffSnapshots detects referencedTriggers changes and includes them in summary and rows", () => {
