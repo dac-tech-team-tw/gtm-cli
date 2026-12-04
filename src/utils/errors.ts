@@ -199,13 +199,42 @@ export function formatApiError(error: unknown, options?: { verbose?: boolean }):
   return `${baseMessage}\n${details.join("\n")}`;
 }
 
+export const EXIT_CODE_ERROR = 1;
+export const EXIT_CODE_NOT_FOUND = 2;
+
+/**
+ * Error indicating a requested GTM resource was not found (exits with code 2).
+ */
+export class NotFoundError extends Error {
+  readonly exitCode = EXIT_CODE_NOT_FOUND;
+
+  constructor(message: string) {
+    super(message);
+    this.name = "NotFoundError";
+  }
+}
+
+/**
+ * Determine the CLI exit code for an error.
+ * Returns 2 for NotFoundError or HTTP 404 responses, and 1 for all other errors.
+ */
+export function getExitCode(error: unknown): number {
+  if (error instanceof NotFoundError) {
+    return EXIT_CODE_NOT_FOUND;
+  }
+  if (getHttpStatus(error) === 404) {
+    return EXIT_CODE_NOT_FOUND;
+  }
+  return EXIT_CODE_ERROR;
+}
+
 /**
  * Handle command errors consistently
  */
 export function handleError(error: unknown): never {
   const message = formatApiError(error);
   console.error(colors.red("Error:"), message);
-  Deno.exit(1);
+  Deno.exit(getExitCode(error));
 }
 
 /**

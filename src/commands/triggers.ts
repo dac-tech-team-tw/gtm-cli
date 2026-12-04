@@ -11,6 +11,10 @@ import {
   fetchFilteredResources,
   parseListCommandArgs,
 } from "../utils/filter.ts";
+import {
+  findResourceByName,
+  parseGetCommandArgs,
+} from "../utils/resource-lookup.ts";
 
 export const triggersCommand = new Command()
   .name("triggers")
@@ -95,27 +99,49 @@ export const triggersCommand = new Command()
   })
   // Get trigger
   .command("get")
-  .description("Get details for a specific trigger")
+  .description("Get details for a specific trigger by ID or exact name")
   .option("-a, --account-id <id:string>", "GTM Account ID")
   .option("-c, --container-id <id:string>", "GTM Container ID")
   .option("-w, --workspace-id <id:string>", "GTM Workspace ID")
-  .option("--trigger-id <id:string>", "GTM Trigger ID", { required: true })
+  .option("--trigger-id <id:string>", "GTM Trigger ID (mutually exclusive with --name)")
+  .option("-n, --name <name:string>", "GTM Trigger name, exact match (mutually exclusive with --trigger-id)")
   .option("-o, --output <format:string>", "Output format (json, table, compact)", {
     default: "table",
   })
-  .action(async (options) => {
+  .action(async function (options) {
     try {
+      const spec = { idFlagName: "trigger-id", resourceLabel: "Trigger" };
+      const target = parseGetCommandArgs(
+        this.getRawArgs(),
+        { output: options.output, id: options.triggerId, name: options.name },
+        spec
+      );
+
       const accountId = await getEffectiveValue(options.accountId, "defaultAccountId");
       const containerId = await getEffectiveValue(options.containerId, "defaultContainerId");
       const workspaceId = await getEffectiveValue(options.workspaceId, "defaultWorkspaceId");
       requireOptions({ accountId, containerId, workspaceId }, ["accountId", "containerId", "workspaceId"]);
 
       const tagmanager = await getTagManagerClient();
-      const response = await tagmanager.accounts.containers.workspaces.triggers.get({
-        path: `accounts/${accountId}/containers/${containerId}/workspaces/${workspaceId}/triggers/${options.triggerId}`,
-      });
+      const parent = `accounts/${accountId}/containers/${containerId}/workspaces/${workspaceId}`;
 
-      output(response.data, options.output as OutputFormat);
+      if (target.by === "id") {
+        const response = await tagmanager.accounts.containers.workspaces.triggers.get({
+          path: `${parent}/triggers/${target.id}`,
+        });
+        output(response.data, target.format);
+      } else {
+        const allTriggers = await paginateAll<Trigger>(
+          (pageToken) =>
+            tagmanager.accounts.containers.workspaces.triggers.list({
+              parent,
+              pageToken,
+            }),
+          "trigger"
+        );
+        const trigger = findResourceByName(allTriggers, target.name, spec);
+        output(trigger, target.format);
+      }
     } catch (err) {
       handleError(err);
     }
