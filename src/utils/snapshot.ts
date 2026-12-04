@@ -77,6 +77,7 @@ export interface SnapshotDiffResult {
   tags: ResourceKindDiff;
   triggers: ResourceKindDiff;
   variables: ResourceKindDiff;
+  referencedTriggers: ResourceKindDiff;
   referencedBuiltInVariables: {
     added: string[];
     removed: string[];
@@ -85,7 +86,7 @@ export interface SnapshotDiffResult {
 
 export interface DiffDisplayRow {
   status: "+" | "-" | "~";
-  entity: "tag" | "trigger" | "variable" | "built-in-variable";
+  entity: "tag" | "trigger" | "variable" | "referenced-trigger" | "built-in-variable";
   id: string;
   name: string;
   changes: string;
@@ -141,8 +142,25 @@ function sortByNameAndId<T extends { name?: string | null }>(
   });
 }
 
+// Non-evaluated metadata fields ignored when scanning `{{Variable}}` references
+const NON_EVALUATED_REF_FIELDS = new Set([
+  "notes",
+  "tagManagerUrl",
+  "path",
+  "fingerprint",
+  "modified",
+  "accountId",
+  "containerId",
+  "workspaceId",
+  "parentFolderId",
+  "tagId",
+  "triggerId",
+  "variableId",
+]);
+
 /**
- * Recursively extract all `{{Variable Name}}` references from any string fields inside a value.
+ * Recursively extract all `{{Variable Name}}` references from evaluated GTM fields,
+ * skipping documentation/metadata fields such as `notes`.
  */
 export function extractVariableReferences(value: unknown, target = new Set<string>()): Set<string> {
   if (typeof value === "string") {
@@ -163,8 +181,40 @@ export function extractVariableReferences(value: unknown, target = new Set<strin
     return target;
   }
   if (value && typeof value === "object") {
-    for (const v of Object.values(value as Record<string, unknown>)) {
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (NON_EVALUATED_REF_FIELDS.has(k)) {
+        continue;
+      }
       extractVariableReferences(v, target);
+    }
+  }
+  return target;
+}
+
+/**
+ * Recursively extract trigger IDs from GTM `Parameter` objects with
+ * `type: "triggerReference"` (or `"trigger_reference"`).
+ */
+export function extractTriggerReferences(value: unknown, target = new Set<string>()): Set<string> {
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      extractTriggerReferences(item, target);
+    }
+    return target;
+  }
+  if (value && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    if (typeof record.type === "string" && typeof record.value === "string") {
+      const normalizedType = record.type.replace(/[_-]/g, "").toLowerCase();
+      if (normalizedType === "triggerreference") {
+        const trimmed = record.value.trim();
+        if (trimmed) {
+          target.add(trimmed);
+        }
+      }
+    }
+    for (const v of Object.values(record)) {
+      extractTriggerReferences(v, target);
     }
   }
   return target;
@@ -321,13 +371,27 @@ export function buildSnapshot(params: {
   }
 
   const referencedTriggerIds = new Set<string>();
+  const addTriggerRef = (id?: string | null) => {
+    if (id && !scopedTriggerIds.has(id)) {
+      referencedTriggerIds.add(id);
+    }
+  };
+
   for (const tag of scopedTags) {
-    for (const id of tag.firingTriggerId ?? []) {
-      if (id && !scopedTriggerIds.has(id)) referencedTriggerIds.add(id);
-    }
-    for (const id of tag.blockingTriggerId ?? []) {
-      if (id && !scopedTriggerIds.has(id)) referencedTriggerIds.add(id);
-    }
+    for (const id of tag.firingTriggerId ?? []) addTriggerRef(id);
+    for (const id of tag.blockingTriggerId ?? []) addTriggerRef(id);
+  }
+  for (const variable of scopedVariables) {
+    for (const id of variable.enablingTriggerId ?? []) addTriggerRef(id);
+    for (const id of variable.disablingTriggerId ?? []) addTriggerRef(id);
+  }
+
+  const paramTriggerRefs = new Set<string>();
+  extractTriggerReferences(scopedTags, paramTriggerRefs);
+  extractTriggerReferences(scopedTriggers, paramTriggerRefs);
+  extractTriggerReferences(scopedVariables, paramTriggerRefs);
+  for (const id of paramTriggerRefs) {
+    addTriggerRef(id);
   }
 
   const referencedTriggers: ReferencedTriggerSummary[] = [];
@@ -381,8 +445,51 @@ export function buildSnapshot(params: {
   };
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function validateResourceArray(
+  arr: unknown,
+  fieldName: string,
+  idField: string,
+  sourceLabel: string,
+): void {
+  if (!Array.isArray(arr)) {
+    throw new Error(
+      `Invalid snapshot ${JSON.stringify(sourceLabel)}: "${fieldName}" must be an array.`,
+    );
+  }
+
+  const seenIds = new Set<string>();
+  for (let i = 0; i < arr.length; i++) {
+    const item = arr[i];
+    if (!isPlainObject(item)) {
+      throw new Error(
+        `Invalid snapshot ${JSON.stringify(sourceLabel)}: "${fieldName}[${i}]" must be an object.`,
+      );
+    }
+    const id = item[idField];
+    if (typeof id !== "string" || !id.trim()) {
+      throw new Error(
+        `Invalid snapshot ${
+          JSON.stringify(sourceLabel)
+        }: "${fieldName}[${i}].${idField}" must be a non-empty string.`,
+      );
+    }
+    if (seenIds.has(id)) {
+      throw new Error(
+        `Invalid snapshot ${JSON.stringify(sourceLabel)}: duplicate ${idField} ${
+          JSON.stringify(id)
+        } at "${fieldName}[${i}]".`,
+      );
+    }
+    seenIds.add(id);
+  }
+}
+
 /**
- * Parse and validate a snapshot JSON string loaded from disk.
+ * Parse and strictly validate a v1 snapshot JSON string loaded from disk.
  */
 export function parseSnapshotJson(text: string, sourceLabel: string): SnapshotDocument {
   let parsed: unknown;
@@ -394,27 +501,74 @@ export function parseSnapshotJson(text: string, sourceLabel: string): SnapshotDo
     throw new Error(`Invalid JSON in snapshot ${JSON.stringify(sourceLabel)}: ${detail}`);
   }
 
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+  if (!isPlainObject(parsed)) {
     throw new Error(`Invalid snapshot ${JSON.stringify(sourceLabel)}: expected a JSON object.`);
   }
 
-  const doc = parsed as Record<string, unknown>;
-  if (doc.schemaVersion !== SNAPSHOT_SCHEMA_VERSION) {
+  if (parsed.schemaVersion !== SNAPSHOT_SCHEMA_VERSION) {
     throw new Error(
       `Unsupported snapshot schemaVersion in ${
         JSON.stringify(sourceLabel)
-      }: expected ${SNAPSHOT_SCHEMA_VERSION}, got ${JSON.stringify(doc.schemaVersion)}.`,
-    );
-  }
-  if (!Array.isArray(doc.tags) || !Array.isArray(doc.triggers) || !Array.isArray(doc.variables)) {
-    throw new Error(
-      `Invalid snapshot ${
-        JSON.stringify(sourceLabel)
-      }: missing tags, triggers, or variables arrays.`,
+      }: expected ${SNAPSHOT_SCHEMA_VERSION}, got ${JSON.stringify(parsed.schemaVersion)}.`,
     );
   }
 
-  return doc as unknown as SnapshotDocument;
+  validateResourceArray(parsed.tags, "tags", "tagId", sourceLabel);
+  validateResourceArray(parsed.triggers, "triggers", "triggerId", sourceLabel);
+  validateResourceArray(parsed.variables, "variables", "variableId", sourceLabel);
+
+  if (parsed.referencedTriggers !== undefined) {
+    validateResourceArray(
+      parsed.referencedTriggers,
+      "referencedTriggers",
+      "triggerId",
+      sourceLabel,
+    );
+    const refs = parsed.referencedTriggers as Array<Record<string, unknown>>;
+    for (let i = 0; i < refs.length; i++) {
+      if (typeof refs[i].name !== "string") {
+        throw new Error(
+          `Invalid snapshot ${
+            JSON.stringify(sourceLabel)
+          }: "referencedTriggers[${i}].name" must be a string.`,
+        );
+      }
+    }
+  }
+
+  if (parsed.referencedBuiltInVariables !== undefined) {
+    if (!Array.isArray(parsed.referencedBuiltInVariables)) {
+      throw new Error(
+        `Invalid snapshot ${
+          JSON.stringify(sourceLabel)
+        }: "referencedBuiltInVariables" must be an array of strings.`,
+      );
+    }
+    for (let i = 0; i < parsed.referencedBuiltInVariables.length; i++) {
+      const item = parsed.referencedBuiltInVariables[i];
+      if (typeof item !== "string" || !item.trim()) {
+        throw new Error(
+          `Invalid snapshot ${
+            JSON.stringify(sourceLabel)
+          }: "referencedBuiltInVariables[${i}]" must be a non-empty string.`,
+        );
+      }
+    }
+  }
+
+  if (parsed.source !== undefined && !isPlainObject(parsed.source)) {
+    throw new Error(
+      `Invalid snapshot ${JSON.stringify(sourceLabel)}: "source" must be an object.`,
+    );
+  }
+
+  if (parsed.scope !== undefined && !isPlainObject(parsed.scope)) {
+    throw new Error(
+      `Invalid snapshot ${JSON.stringify(sourceLabel)}: "scope" must be an object.`,
+    );
+  }
+
+  return parsed as unknown as SnapshotDocument;
 }
 
 function canonicalizeValue(value: unknown): unknown {
@@ -565,6 +719,12 @@ export function diffSnapshots(
     (v) => v.variableId ?? "",
     includeMetadata,
   );
+  const referencedTriggers = diffResourceList(
+    before.referencedTriggers ?? [],
+    after.referencedTriggers ?? [],
+    (t) => t.triggerId ?? "",
+    includeMetadata,
+  );
 
   const beforeBiv = new Set(before.referencedBuiltInVariables ?? []);
   const afterBiv = new Set(after.referencedBuiltInVariables ?? []);
@@ -577,14 +737,27 @@ export function diffSnapshots(
 
   return {
     summary: {
-      added: tags.added.length + triggers.added.length + variables.added.length,
-      removed: tags.removed.length + triggers.removed.length + variables.removed.length,
-      modified: tags.modified.length + triggers.modified.length + variables.modified.length,
-      unchanged: tags.unchangedCount + triggers.unchangedCount + variables.unchangedCount,
+      added: tags.added.length +
+        triggers.added.length +
+        variables.added.length +
+        referencedTriggers.added.length,
+      removed: tags.removed.length +
+        triggers.removed.length +
+        variables.removed.length +
+        referencedTriggers.removed.length,
+      modified: tags.modified.length +
+        triggers.modified.length +
+        variables.modified.length +
+        referencedTriggers.modified.length,
+      unchanged: tags.unchangedCount +
+        triggers.unchangedCount +
+        variables.unchangedCount +
+        referencedTriggers.unchangedCount,
     },
     tags,
     triggers,
     variables,
+    referencedTriggers,
     referencedBuiltInVariables: {
       added: bivAdded,
       removed: bivRemoved,
@@ -598,7 +771,10 @@ export function diffSnapshots(
 export function flattenDiffRows(diff: SnapshotDiffResult): DiffDisplayRow[] {
   const rows: DiffDisplayRow[] = [];
 
-  const pushKind = (entity: "tag" | "trigger" | "variable", kind: ResourceKindDiff) => {
+  const pushKind = (
+    entity: "tag" | "trigger" | "variable" | "referenced-trigger",
+    kind: ResourceKindDiff,
+  ) => {
     for (const item of kind.added) {
       rows.push({ status: "+", entity, id: item.id, name: item.name, changes: "(added)" });
     }
@@ -619,6 +795,7 @@ export function flattenDiffRows(diff: SnapshotDiffResult): DiffDisplayRow[] {
   pushKind("tag", diff.tags);
   pushKind("trigger", diff.triggers);
   pushKind("variable", diff.variables);
+  pushKind("referenced-trigger", diff.referencedTriggers);
 
   for (const name of diff.referencedBuiltInVariables.added) {
     rows.push({ status: "+", entity: "built-in-variable", id: "", name, changes: "(added)" });

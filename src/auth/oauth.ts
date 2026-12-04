@@ -314,8 +314,8 @@ export async function getAccessToken(): Promise<string> {
     throw new Error("Session expired. Please run 'gtm auth login' again.");
   }
 
-  // Refresh the token
-  console.log("Refreshing access token...");
+  // Refresh the token (log to stderr so stdout remains clean for JSON/export piping)
+  console.error("Refreshing access token...");
   const tokens = await refreshAccessToken(credentials.refreshToken);
 
   // Update stored credentials

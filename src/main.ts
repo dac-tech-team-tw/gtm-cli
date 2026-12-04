@@ -185,7 +185,12 @@ const main = new Command()
 if (import.meta.main) {
   // Parse args to get quiet flag for update hint
   const quietFlag = Deno.args.includes("-q") || Deno.args.includes("--quiet");
-  const isUpgradeCommand = Deno.args.includes("upgrade");
+  const topCommand = resolveCommandPathFromArgs(
+    main as unknown as CommandTreeNode,
+    Deno.args
+  )[0];
+  const skipUpdateHint =
+    topCommand === "upgrade" || topCommand === "diff" || topCommand === "export";
 
   try {
     await main.parse(Deno.args);
@@ -195,8 +200,8 @@ if (import.meta.main) {
     handleError(err);
   }
 
-  // Show update hint after command completes (unless it's the upgrade command itself)
-  if (!isUpgradeCommand) {
+  // Show update hint after command completes (skip for upgrade, offline diff, and JSON export)
+  if (!skipUpdateHint) {
     await showUpdateHint(quietFlag);
   }
 }

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {
   buildSnapshot,
   diffSnapshots,
+  extractTriggerReferences,
   extractVariableReferences,
   flattenDiffRows,
   parseDiffCommandArgs,
@@ -10,9 +11,10 @@ import {
   SNAPSHOT_SCHEMA_VERSION,
 } from "./snapshot.ts";
 
-Deno.test("extractVariableReferences finds nested {{Variable}} tokens", () => {
+Deno.test("extractVariableReferences finds nested {{Variable}} tokens and ignores notes", () => {
   const refs = extractVariableReferences({
     name: "Tag",
+    notes: "Docs mention {{Ignored Note Var}}",
     parameter: [
       { key: "html", value: "<script>send({{Click URL}}, {{ Page Path }})</script>" },
       { key: "nested", list: [{ value: "{{GA4 ID}}" }, { value: "{{  }}" }] },
@@ -20,6 +22,53 @@ Deno.test("extractVariableReferences finds nested {{Variable}} tokens", () => {
   });
 
   assert.deepEqual(Array.from(refs).sort(), ["Click URL", "GA4 ID", "Page Path"]);
+});
+
+Deno.test("extractTriggerReferences and buildSnapshot capture parameter triggerReference and variable enabling/disabling triggers", () => {
+  const paramRefs = extractTriggerReferences({
+    parameter: [
+      { type: "triggerReference", value: "2147479553" },
+      { type: "list", list: [{ type: "trigger_reference", value: "200" }] },
+    ],
+  });
+  assert.deepEqual(Array.from(paramRefs).sort(), ["200", "2147479553"]);
+
+  const snap = buildSnapshot({
+    source: { accountId: "1", containerId: "2", workspaceId: "3" },
+    scope: { folderIds: ["10"], folderNames: [], allowedFolderIds: new Set(["10"]) },
+    folders: [{ folderId: "10", name: "Team_TW" }],
+    tags: [
+      {
+        tagId: "1",
+        name: "TagWithTriggerParam",
+        type: "html",
+        parentFolderId: "10",
+        parameter: [{ type: "triggerReference", value: "2147479553" }],
+      },
+    ],
+    triggers: [
+      { triggerId: "200", name: "CrossFolderEnabling", type: "click", parentFolderId: "20" },
+      { triggerId: "201", name: "CrossFolderDisabling", type: "click", parentFolderId: "20" },
+    ],
+    variables: [
+      {
+        variableId: "300",
+        name: "MobileVar",
+        type: "c",
+        parentFolderId: "10",
+        enablingTriggerId: ["200"],
+        disablingTriggerId: ["201"],
+      },
+    ],
+    builtInVariables: [],
+    exportedAtMs: 1000,
+  });
+
+  assert.deepEqual(snap.referencedTriggers, [
+    { triggerId: "200", name: "CrossFolderEnabling", type: "click", parentFolderId: "20" },
+    { triggerId: "201", name: "CrossFolderDisabling", type: "click", parentFolderId: "20" },
+    { triggerId: "2147479553", name: "All Pages", builtIn: true },
+  ]);
 });
 
 Deno.test("buildSnapshot produces deterministic sorted output with referenced triggers and built-in variables", () => {
@@ -112,7 +161,7 @@ Deno.test("parseSnapshotJson strips UTF-8 BOM and rejects malformed snapshots", 
   );
   assert.throws(
     () => parseSnapshotJson('{"schemaVersion":1,"tags":[]}', "missing.json"),
-    /missing tags, triggers, or variables arrays/,
+    /missing\.json.*"triggers" must be an array/,
   );
 });
 
@@ -229,4 +278,83 @@ Deno.test("parseExportCommandArgs and parseDiffCommandArgs validate flags strict
     () => parseDiffCommandArgs(["-o", "json", "--output", "table"], { output: "table" }),
     /Duplicate option "--output"/,
   );
+});
+
+Deno.test("parseSnapshotJson rejects duplicate IDs, missing IDs, and malformed referencedBuiltInVariables", () => {
+  const base = {
+    schemaVersion: 1,
+    exportedAt: "2026-12-04T00:00:00.000Z",
+    source: { accountId: "1", containerId: "2", workspaceId: "3" },
+    scope: { folderIds: [], folderNames: [], resolvedFolders: [] },
+    tags: [],
+    triggers: [],
+    variables: [],
+    referencedTriggers: [],
+    referencedBuiltInVariables: [],
+  };
+
+  // Duplicate tagId
+  assert.throws(
+    () =>
+      parseSnapshotJson(
+        JSON.stringify({ ...base, tags: [{ tagId: "1", name: "A" }, { tagId: "1", name: "B" }] }),
+        "dup.json",
+      ),
+    /dup\.json.*duplicate tagId "1".*tags\[1\]/,
+  );
+
+  // Missing/empty tagId
+  assert.throws(
+    () => parseSnapshotJson(JSON.stringify({ ...base, tags: [{ name: "No ID" }] }), "noid.json"),
+    /noid\.json.*tags\[0\]\.tagId/,
+  );
+
+  // referencedBuiltInVariables passed as string instead of string[]
+  assert.throws(
+    () =>
+      parseSnapshotJson(
+        JSON.stringify({ ...base, referencedBuiltInVariables: "Click URL" }),
+        "biv.json",
+      ),
+    /biv\.json.*referencedBuiltInVariables.*array of strings/,
+  );
+});
+
+Deno.test("diffSnapshots detects referencedTriggers changes and includes them in summary and rows", () => {
+  const makeSnap = (refTriggerName: string) =>
+    buildSnapshot({
+      source: { accountId: "1", containerId: "2", workspaceId: "3" },
+      scope: { folderIds: ["10"], folderNames: [], allowedFolderIds: new Set(["10"]) },
+      folders: [{ folderId: "10", name: "Team_TW" }],
+      tags: [
+        { tagId: "1", name: "Tag 1", type: "html", parentFolderId: "10", firingTriggerId: ["200"] },
+      ],
+      triggers: [{ triggerId: "200", name: refTriggerName, type: "click", parentFolderId: "20" }],
+      variables: [],
+      builtInVariables: [],
+      exportedAtMs: 1000,
+    });
+
+  const before = makeSnap("Old Shared Trigger");
+  const after = makeSnap("Renamed Shared Trigger");
+
+  const diff = diffSnapshots(before, after);
+  assert.equal(diff.summary.modified, 1);
+  assert.equal(diff.referencedTriggers.modified.length, 1);
+  assert.equal(diff.referencedTriggers.modified[0].id, "200");
+  assert.deepEqual(
+    diff.referencedTriggers.modified[0].changes.map((c) => c.field),
+    ["name"],
+  );
+
+  const rows = flattenDiffRows(diff);
+  assert.deepEqual(rows, [
+    {
+      status: "~",
+      entity: "referenced-trigger",
+      id: "200",
+      name: "Renamed Shared Trigger",
+      changes: "name",
+    },
+  ]);
 });

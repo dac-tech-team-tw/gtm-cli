@@ -43,9 +43,13 @@ export const exportCommand = new Command()
         folderName: options.folderName,
       });
 
-      const accountId = await getEffectiveValue(options.accountId, "defaultAccountId");
-      const containerId = await getEffectiveValue(options.containerId, "defaultContainerId");
-      const workspaceId = await getEffectiveValue(options.workspaceId, "defaultWorkspaceId");
+      const accountId = (await getEffectiveValue(options.accountId, "defaultAccountId"))?.trim();
+      const containerId = (
+        await getEffectiveValue(options.containerId, "defaultContainerId")
+      )?.trim();
+      const workspaceId = (
+        await getEffectiveValue(options.workspaceId, "defaultWorkspaceId")
+      )?.trim();
       requireOptions({ accountId, containerId, workspaceId }, [
         "accountId",
         "containerId",
@@ -123,7 +127,14 @@ export const exportCommand = new Command()
         if (dir && dir !== ".") {
           await ensureDir(dir);
         }
-        await Deno.writeTextFile(parsed.outputFile, json);
+        const tmpFile = `${parsed.outputFile}.tmp.${crypto.randomUUID()}`;
+        try {
+          await Deno.writeTextFile(tmpFile, json);
+          await Deno.rename(tmpFile, parsed.outputFile);
+        } catch (writeErr) {
+          await Deno.remove(tmpFile).catch(() => {});
+          throw writeErr;
+        }
         if (!(options as { quiet?: boolean }).quiet) {
           success(
             `Exported snapshot to ${parsed.outputFile} (${snapshot.tags.length} tags, ${snapshot.triggers.length} triggers, ${snapshot.variables.length} variables)`,
