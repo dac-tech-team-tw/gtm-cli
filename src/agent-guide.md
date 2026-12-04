@@ -90,7 +90,8 @@ gtm config set defaultAccountId YOUR_ACCOUNT_ID
 gtm config set defaultContainerId YOUR_CONTAINER_ID
 gtm config set defaultWorkspaceId YOUR_WORKSPACE_ID
 gtm config set readOnly true      # Optional: lock CLI to read-only mode (true|false)
-# For programmatic JSON parsing, pass `-q -o json` explicitly on each command.
+# For programmatic JSON parsing on commands with format selection (list/get/diff/etc.), pass `-q -o json` explicitly.
+# Note: on `gtm export`, `-o <file>` specifies a file path (omit `-o` to write snapshot JSON to stdout).
 
 # Get specific config value
 gtm config get defaultAccountId
