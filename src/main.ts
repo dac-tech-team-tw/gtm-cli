@@ -87,21 +87,30 @@ const main = new Command()
   .example("Login to GTM", "gtm auth login")
   .example("List accounts", "gtm accounts list")
   .example("List containers", "gtm containers list --account-id 123456")
-  .example("List tags", "gtm tags list --account-id 123 --container-id 456 --workspace-id 1")
+  .example("List tags", "gtm tags list --folder-id 123 --modified-since 2026-11-23")
+  .example("Get tag by name", 'gtm tags get --name "GA4-Click" -o json')
   .example("Create tag", 'gtm tags create --name "My Tag" --type html --config-file tag.json')
+  .example("Export & diff", "gtm --read-only export --folder-id 123 -o snap.json && gtm diff old.json snap.json")
   .example("Setup defaults", "gtm config setup")
   .example("Publish version", "gtm versions publish --version-id 42")
   .example("Upgrade CLI", "gtm upgrade")
   .example("AI agent guide", "gtm agent guide")
   // Global options
   .globalOption("-q, --quiet", "Suppress non-essential output")
-  .globalOption("-v, --verbose", "Print HTTP request/response debug info to stderr (redacts tokens)", {
-    value: (val: boolean) => {
-      setVerbose(val);
-      return val;
-    },
-  })
-  .globalOption("--read-only", "Block all mutating GTM API operations")
+  .globalOption(
+    "-v, --verbose",
+    "Print HTTP request/response debug info to stderr, tokens redacted (or GTM_DEBUG=1)",
+    {
+      value: (val: boolean) => {
+        setVerbose(val);
+        return val;
+      },
+    }
+  )
+  .globalOption(
+    "--read-only",
+    "Block all mutating GTM API operations (or GTM_READ_ONLY=1 / config set readOnly true)"
+  )
   .globalOption("--no-color", "Disable colored output")
   .globalAction(async function (options) {
     const commandPath = resolveCommandPathFromArgs(

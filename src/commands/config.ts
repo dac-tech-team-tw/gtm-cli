@@ -32,7 +32,9 @@ export const configCommand = new Command()
   })
   // Get configuration value
   .command("get")
-  .description("Get a configuration value")
+  .description(
+    "Get a configuration value (keys: defaultAccountId, defaultContainerId, defaultWorkspaceId, outputFormat, readOnly)"
+  )
   .arguments("[key:string]")
   .option("-o, --output <format:string>", "Output format (json, table)", { default: "table" })
   .action(async (options, key?: string) => {
@@ -60,7 +62,11 @@ export const configCommand = new Command()
   })
   // Set configuration value
   .command("set")
-  .description("Set a configuration value")
+  .description(
+    "Set a configuration value (keys: defaultAccountId, defaultContainerId, defaultWorkspaceId, outputFormat, readOnly)"
+  )
+  .example("Enable read-only mode", "gtm config set readOnly true")
+  .example("Set default output format", "gtm config set outputFormat json")
   .arguments("<key:string> <value:string>")
   .action(async (_options, key: string, value: string) => {
     try {
@@ -91,7 +97,9 @@ export const configCommand = new Command()
   })
   // Unset configuration value
   .command("unset")
-  .description("Remove a configuration value")
+  .description(
+    "Remove a configuration value (keys: defaultAccountId, defaultContainerId, defaultWorkspaceId, outputFormat, readOnly)"
+  )
   .arguments("<key:string>")
   .action(async (_options, key: string) => {
     try {

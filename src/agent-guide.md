@@ -90,6 +90,7 @@ gtm config set defaultAccountId YOUR_ACCOUNT_ID
 gtm config set defaultContainerId YOUR_CONTAINER_ID
 gtm config set defaultWorkspaceId YOUR_WORKSPACE_ID
 gtm config set outputFormat json  # For programmatic use
+gtm config set readOnly true      # Optional: lock CLI to read-only mode
 
 # Get specific config value
 gtm config get defaultAccountId
@@ -104,25 +105,45 @@ gtm config get defaultAccountId
 
 ### 1. Discovery & Inspection
 
-#### List Resources
+#### List & Filter Resources
 ```bash
-# List all tags
+# List all tags (table shows local Modified time; JSON includes both fingerprint and modified)
 gtm tags list
 
-# List specific tag
+# Filter by folder ID/name, name regex, type, or modified time
+gtm tags list --folder-id 123 --folder-id 456
+gtm tags list --folder-name "^Team_" --name "GA4-Click" --type gaawe
+gtm tags list --modified-since 2026-11-23
+
+# List entities inside a folder (default table; -o compact saves agent context)
+gtm folders entities --folder-id 123
+gtm folders entities --folder-id 123 --kind tag,trigger --modified-since 2026-11-23
+gtm folders entities --folder-id 123 -o compact
+
+# Get a specific resource by ID or exact name (exits with code 2 when not found)
 gtm tags get --tag-id 5
+gtm tags get --name "[XX]GA4-Click-Apply CTA" -o json
+gtm variables get --name "GA4 Measurement ID" -o json
 
-# List with JSON output for parsing
-gtm tags list -o json
-
-# List triggers
+# List triggers, variables, and custom templates
 gtm triggers list
-
-# List variables
 gtm variables list
-
-# List custom templates
 gtm templates list
+```
+
+#### Read-Only Auditing, Snapshots & Diff
+```bash
+# Enforce read-only mode (precedence: --read-only > GTM_READ_ONLY=1 > config readOnly)
+GTM_READ_ONLY=1 gtm tags list --folder-id 123
+gtm --read-only export --folder-id 123 --folder-id 456 -o snapshot-2026-12.json
+
+# Offline diff between two audit snapshots (table / compact / json)
+gtm diff snapshot-2026-11.json snapshot-2026-12.json
+gtm diff snapshot-2026-11.json snapshot-2026-12.json -o compact
+gtm diff snapshot-2026-11.json snapshot-2026-12.json -o json
+
+# Debug HTTP status/body on stderr (tokens redacted; or GTM_DEBUG=1)
+gtm -v folders entities --folder-id 123
 ```
 
 #### Inspect Existing Resources
