@@ -44,6 +44,10 @@ export const tagsCommand = new Command()
   .option("--type <type:string>", "Filter by tag type (exact, case-insensitive; repeatable)", {
     collect: true,
   })
+  .option(
+    "--modified-since <date:string>",
+    "Filter by last modified time (YYYY-MM-DD or ISO-8601, inclusive)"
+  )
   .option("-o, --output <format:string>", "Output format (json, table, compact)", {
     default: "table",
   })
@@ -82,8 +86,8 @@ export const tagsCommand = new Command()
       );
 
       output(tags, format, {
-        columns: ["tagId", "name", "type", "paused", "fingerprint"],
-        headers: ["Tag ID", "Name", "Type", "Paused", "Fingerprint"],
+        columns: ["tagId", "name", "type", "paused", "modified"],
+        headers: ["Tag ID", "Name", "Type", "Paused", "Modified"],
       });
     } catch (err) {
       handleError(err);

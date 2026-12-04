@@ -5,11 +5,13 @@
 
 import type { Folder } from "../api/client.ts";
 import type { OutputFormat } from "./output.ts";
+import { isModifiedSince, parseModifiedSince } from "./modified.ts";
 
 export interface FilterableResource {
   name?: string | null;
   type?: string | null;
   parentFolderId?: string | null;
+  fingerprint?: string | null;
 }
 
 export interface RawListFilterOptions {
@@ -17,6 +19,7 @@ export interface RawListFilterOptions {
   folderNames?: string[];
   names?: string[];
   types?: string[];
+  modifiedSince?: string;
 }
 
 export interface CompiledListFilters {
@@ -24,6 +27,7 @@ export interface CompiledListFilters {
   folderNamePatterns: RegExp[];
   namePatterns: RegExp[];
   types: Set<string>;
+  modifiedSinceMs: number | null;
   hasFolderFilter: boolean;
 }
 
@@ -33,6 +37,7 @@ export interface ParsedListCommandOptions {
   folderName?: string[];
   name?: string[];
   type?: string[];
+  modifiedSince?: string;
 }
 
 export interface ResolvedListCommandArgs {
@@ -42,7 +47,7 @@ export interface ResolvedListCommandArgs {
 
 const VALID_OUTPUT_FORMATS = new Set<OutputFormat>(["json", "table", "compact"]);
 
-// Long options that consume a value on `tags/triggers/variables list`
+// Long options that consume a value on `tags/triggers/variables/folders list`
 const LONG_VALUE_FLAGS = new Set([
   "account-id",
   "container-id",
@@ -51,6 +56,7 @@ const LONG_VALUE_FLAGS = new Set([
   "folder-name",
   "name",
   "type",
+  "modified-since",
   "output",
 ]);
 
@@ -58,16 +64,18 @@ const LONG_VALUE_FLAGS = new Set([
 const SHORT_VALUE_FLAGS = new Set(["a", "c", "w", "o"]);
 
 /**
- * Single-pass scanner over raw CLI args for `tags/triggers/variables list`.
+ * Shared Cliffy-aligned single-pass raw CLI argument scanner.
  *
- * Properly skips values consumed by any option (so e.g. `--folder-name '--folder-id=20'`
- * or `--name '--output=compact'` is never misinterpreted as another option), preserves
- * explicit empty values (`--flag ""`, `--flag=`, `-qo=`), and catches duplicate `-o`/`--output`.
+ * Lazily expands combined short flags (e.g. `-aqo=` -> `["-a", "-q", "-o="]`) only when
+ * encountered as an unconsumed flag token, normalizes leading dashes (`--o`, `---name`),
+ * skips values consumed by other flags, and stops at `--`.
  */
-export function parseListCommandArgs(
+export function scanRawCliArgs(
   rawArgs: string[],
-  parsed: ParsedListCommandOptions
-): ResolvedListCommandArgs {
+  longValueFlags: ReadonlySet<string>,
+  shortValueFlags: ReadonlySet<string>,
+  shortAliases: Readonly<Record<string, string>> = { o: "output" }
+): Map<string, string[]> {
   const seen = new Map<string, string[]>();
   const record = (flag: string, value: string) => {
     const list = seen.get(flag) ?? [];
@@ -75,9 +83,6 @@ export function parseListCommandArgs(
     seen.set(flag, list);
   };
 
-  // Walk a mutable copy of rawArgs in a single pass. Combined short flags (e.g. `-aqo=`)
-  // are expanded lazily ONLY when encountered as an unconsumed option token (never when
-  // consumed as the value of a preceding flag such as `--name -aqo=`).
   const tokens = [...rawArgs];
 
   for (let i = 0; i < tokens.length; i++) {
@@ -90,14 +95,12 @@ export function parseListCommandArgs(
       continue;
     }
 
-    // Lazily expand combined short flags the exact way Cliffy does:
-    // `-aqo=` -> `["-a", "-q", "-o="]`, `-qvo=json` -> `["-q", "-v", "-o=json"]`.
     if (!arg.startsWith("--") && arg.length > 2) {
       const shortBody = arg.slice(1);
       const shortEqIdx = shortBody.indexOf("=");
       const shortFlags = shortEqIdx === -1 ? shortBody : shortBody.slice(0, shortEqIdx);
       const shortSuffix = shortEqIdx === -1 ? "" : shortBody.slice(shortEqIdx);
-      if (!LONG_VALUE_FLAGS.has(shortFlags) && shortFlags.length > 1) {
+      if (!longValueFlags.has(shortFlags) && shortFlags.length > 1) {
         const expanded: string[] = [];
         for (let j = 0; j < shortFlags.length; j++) {
           const isLast = j === shortFlags.length - 1;
@@ -109,8 +112,6 @@ export function parseListCommandArgs(
       }
     }
 
-    // Cliffy strips all leading dashes when matching flag names (so `--o` and `---folder-name`
-    // are accepted by Cliffy). Mirror that normalization here so scanner and Cliffy stay aligned.
     const body = arg.replace(/^-+/, "");
     if (!body) {
       continue;
@@ -120,7 +121,7 @@ export function parseListCommandArgs(
     const flagPart = eqIdx === -1 ? body : body.slice(0, eqIdx);
     const attachedVal = eqIdx === -1 ? undefined : body.slice(eqIdx + 1);
 
-    if (LONG_VALUE_FLAGS.has(flagPart)) {
+    if (longValueFlags.has(flagPart)) {
       if (attachedVal !== undefined) {
         record(flagPart, attachedVal);
       } else {
@@ -130,8 +131,8 @@ export function parseListCommandArgs(
       continue;
     }
 
-    if (SHORT_VALUE_FLAGS.has(flagPart)) {
-      const canonical = flagPart === "o" ? "output" : flagPart;
+    if (shortValueFlags.has(flagPart)) {
+      const canonical = shortAliases[flagPart] ?? flagPart;
       if (attachedVal !== undefined) {
         record(canonical, attachedVal);
       } else {
@@ -140,6 +141,23 @@ export function parseListCommandArgs(
       }
     }
   }
+
+  return seen;
+}
+
+/**
+ * Single-pass scanner over raw CLI args for `tags/triggers/variables/folders list`.
+ *
+ * Properly skips values consumed by any option (so e.g. `--folder-name '--folder-id=20'`
+ * or `--name '--output=compact'` is never misinterpreted as another option), preserves
+ * explicit empty values (`--flag ""`, `--flag=`, `-qo=`), and catches duplicate `-o`/`--output`
+ * and `--modified-since`.
+ */
+export function parseListCommandArgs(
+  rawArgs: string[],
+  parsed: ParsedListCommandOptions
+): ResolvedListCommandArgs {
+  const seen = scanRawCliArgs(rawArgs, LONG_VALUE_FLAGS, SHORT_VALUE_FLAGS);
 
   const outputValues = seen.get("output");
   let formatRaw: string;
@@ -164,11 +182,27 @@ export function parseListCommandArgs(
     formatRaw = parsed.output;
   }
 
+  const modifiedSinceValues = seen.get("modified-since");
+  let modifiedSinceRaw: string | undefined;
+  if (modifiedSinceValues && modifiedSinceValues.length > 0) {
+    for (const val of modifiedSinceValues) {
+      // Validate each explicit value so an earlier empty/invalid one isn't masked
+      parseModifiedSince(val);
+    }
+    if (modifiedSinceValues.length > 1) {
+      throw new Error('Duplicate option "--modified-since" specified multiple times.');
+    }
+    modifiedSinceRaw = modifiedSinceValues[0];
+  } else {
+    modifiedSinceRaw = parsed.modifiedSince;
+  }
+
   const filters = compileListFilters({
     folderIds: seen.has("folder-id") ? seen.get("folder-id") : parsed.folderId,
     folderNames: seen.has("folder-name") ? seen.get("folder-name") : parsed.folderName,
     names: seen.has("name") ? seen.get("name") : parsed.name,
     types: seen.has("type") ? seen.get("type") : parsed.type,
+    modifiedSince: modifiedSinceRaw,
   });
 
   return {
@@ -228,12 +262,16 @@ export function compileListFilters(options: RawListFilterOptions): CompiledListF
   const types = new Set(
     validateNonEmptyStrings("type", options.types).map((t) => t.toLowerCase())
   );
+  const modifiedSinceMs = options.modifiedSince !== undefined
+    ? parseModifiedSince(options.modifiedSince)
+    : null;
 
   return {
     folderIds,
     folderNamePatterns,
     namePatterns,
     types,
+    modifiedSinceMs,
     hasFolderFilter: folderIds.size > 0 || folderNamePatterns.length > 0,
   };
 }
@@ -295,6 +333,12 @@ export function applyResourceFilters<T extends FilterableResource>(
     if (filters.types.size > 0) {
       const type = (item.type ?? "").toLowerCase();
       if (!filters.types.has(type)) {
+        return false;
+      }
+    }
+
+    if (filters.modifiedSinceMs !== null) {
+      if (!isModifiedSince(item.fingerprint, filters.modifiedSinceMs)) {
         return false;
       }
     }

@@ -7,14 +7,13 @@ import { getTagManagerClient, paginateAll, Folder } from "../api/mod.ts";
 import { getEffectiveValue } from "../config/store.ts";
 import { handleError, output, OutputFormat, success, requireOptions } from "../utils/mod.ts";
 import {
-  extractKindArgs,
-  extractOutputFormatArg,
   fetchFolderEntities,
   flattenFolderEntities,
   formatFolderEntitiesCompact,
-  parseFolderEntitiesOutputFormat,
-  parseFolderEntityKinds,
+  parseFolderEntitiesCommandArgs,
 } from "../utils/folder-entities.ts";
+import { parseListCommandArgs } from "../utils/filter.ts";
+import { isModifiedSince } from "../utils/modified.ts";
 
 export const foldersCommand = new Command()
   .name("folders")
@@ -28,11 +27,17 @@ export const foldersCommand = new Command()
   .option("-a, --account-id <id:string>", "GTM Account ID")
   .option("-c, --container-id <id:string>", "GTM Container ID")
   .option("-w, --workspace-id <id:string>", "GTM Workspace ID")
+  .option(
+    "--modified-since <date:string>",
+    "Filter by last modified time (YYYY-MM-DD or ISO-8601, inclusive)"
+  )
   .option("-o, --output <format:string>", "Output format (json, table, compact)", {
     default: "table",
   })
-  .action(async (options) => {
+  .action(async function (options) {
     try {
+      const { format, filters } = parseListCommandArgs(this.getRawArgs(), options);
+
       const accountId = await getEffectiveValue(options.accountId, "defaultAccountId");
       const containerId = await getEffectiveValue(options.containerId, "defaultContainerId");
       const workspaceId = await getEffectiveValue(options.workspaceId, "defaultWorkspaceId");
@@ -40,7 +45,7 @@ export const foldersCommand = new Command()
 
       const tagmanager = await getTagManagerClient();
 
-      const folders = await paginateAll<Folder>(
+      const allFolders = await paginateAll<Folder>(
         (pageToken) =>
           tagmanager.accounts.containers.workspaces.folders.list({
             parent: `accounts/${accountId}/containers/${containerId}/workspaces/${workspaceId}`,
@@ -49,9 +54,13 @@ export const foldersCommand = new Command()
         "folder"
       );
 
-      output(folders, options.output as OutputFormat, {
-        columns: ["folderId", "name", "notes", "fingerprint"],
-        headers: ["Folder ID", "Name", "Notes", "Fingerprint"],
+      const folders = filters.modifiedSinceMs !== null
+        ? allFolders.filter((f) => isModifiedSince(f.fingerprint, filters.modifiedSinceMs!))
+        : allFolders;
+
+      output(folders, format, {
+        columns: ["folderId", "name", "notes", "modified"],
+        headers: ["Folder ID", "Name", "Notes", "Modified"],
       });
     } catch (err) {
       handleError(err);
@@ -237,16 +246,19 @@ export const foldersCommand = new Command()
     "Filter entity kinds (tag, trigger, variable; repeatable or comma-separated)",
     { collect: true }
   )
+  .option(
+    "--modified-since <date:string>",
+    "Filter by last modified time (YYYY-MM-DD or ISO-8601, inclusive)"
+  )
   .option("-o, --output <format:string>", "Output format (json, table, compact)", {
     default: "table",
   })
   .action(async function (options) {
     try {
-      const rawArgs = this.getRawArgs();
-      const format = parseFolderEntitiesOutputFormat(
-        extractOutputFormatArg(rawArgs, options.output)
+      const { format, kinds, modifiedSinceMs } = parseFolderEntitiesCommandArgs(
+        this.getRawArgs(),
+        options
       );
-      const kinds = parseFolderEntityKinds(extractKindArgs(rawArgs, options.kind));
       const accountId = await getEffectiveValue(options.accountId, "defaultAccountId");
       const containerId = await getEffectiveValue(options.containerId, "defaultContainerId");
       const workspaceId = await getEffectiveValue(options.workspaceId, "defaultWorkspaceId");
@@ -273,6 +285,7 @@ export const foldersCommand = new Command()
         options.folderId,
         {
           kinds,
+          modifiedSinceMs,
           onFallback: (status) => {
             if (!(options as { quiet?: boolean }).quiet) {
               console.error(
@@ -295,8 +308,8 @@ export const foldersCommand = new Command()
           console.log("No results found.");
         } else {
           output(rows, "table", {
-            columns: ["entity", "id", "name", "type", "fingerprint"],
-            headers: ["Entity", "ID", "Name", "Type", "Fingerprint"],
+            columns: ["entity", "id", "name", "type", "modified"],
+            headers: ["Entity", "ID", "Name", "Type", "Modified"],
           });
         }
       }
